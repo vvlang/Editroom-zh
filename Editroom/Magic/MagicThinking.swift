@@ -22,9 +22,9 @@ final class MagicThinking: NSObject {
         static func < (a: Stage, b: Stage) -> Bool { a.rawValue < b.rawValue }
         var word: String {
             switch self {
-            case .looking: "Looking"
-            case .analyzing: "Analyzing"
-            case .thinking: "Thinking"
+            case .looking: "查看中"
+            case .analyzing: "分析中"
+            case .thinking: "思考中"
             }
         }
     }

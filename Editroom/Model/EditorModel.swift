@@ -785,13 +785,13 @@ final class EditorModel: ObservableObject {
             // Test launches (`--open`, `--selftest`) don't change what opens next time.
             if !CommandLine.arguments.contains("--selftest"), !CommandLine.arguments.contains("--open") { lastSession = url.path }
         } catch {
-            importError = "Couldn't open \(url.lastPathComponent)."
+            importError = "无法打开“\(url.lastPathComponent)”。"
         }
     }
 
     var title: String {
         if needsRestore, let last = lastSession, last != "untitled" { return URL(fileURLWithPath: last).deletingPathExtension().lastPathComponent }
-        return fileURL?.deletingPathExtension().lastPathComponent ?? "Untitled"
+        return fileURL?.deletingPathExtension().lastPathComponent ?? "未命名"
     }
     /// For its tab: unsaved changes, including ones waiting in a tab not reopened yet.
     var showsUnsaved: Bool {
@@ -1423,7 +1423,7 @@ final class EditorModel: ObservableObject {
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = true
         panel.allowedContentTypes = Self.importTypes
-        panel.prompt = "Import"
+        panel.prompt = "导入"
         guard panel.runModal() == .OK else { return }
         importFiles(panel.urls)
     }
@@ -1481,13 +1481,13 @@ final class EditorModel: ObservableObject {
             let before = project.folders
             project.pruneFolders(keeping: importingFolders)
             for f in linked where project.folders?.contains(where: { $0.id == f.id }) != true {
-                importError = "There's no media in “\(f.name)”."
+                importError = "“\(f.name)”中没有媒体文件。"
             }
             if project.folders != before { objectWillChange.send() }
             if !failed.isEmpty {
-                let hint = FFmpeg.binary == nil ? " Install ffmpeg to import formats macOS can't decode." : ""
-                let shown = failed.prefix(8).joined(separator: ", ") + (failed.count > 8 ? " and \(failed.count - 8) more" : "")
-                importError = "Couldn't import " + shown + "." + hint
+                let hint = FFmpeg.binary == nil ? " 请安装 ffmpeg 以导入 macOS 无法解码的格式。" : ""
+                let shown = failed.prefix(8).joined(separator: "、") + (failed.count > 8 ? " 等 \(failed.count) 个文件" : "")
+                importError = "无法导入 \(shown)。" + hint
             }
             // Brought in by hand (not by an agent, or found in a linked folder): shown where it sits in Media,
             // picked and scrolled to, so it's clear what came in.
@@ -1699,8 +1699,8 @@ final class EditorModel: ObservableObject {
     func locateFolder(_ id: UUID) {
         guard let f = project.folders?.first(where: { $0.id == id }) else { return }
         let panel = NSOpenPanel()
-        panel.message = "Locate the folder “\(f.name)”"
-        panel.prompt = "Locate"
+        panel.message = "定位文件夹“\(f.name)”"
+        panel.prompt = "定位"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -1740,11 +1740,11 @@ final class EditorModel: ObservableObject {
         project.settingsLocked = true
         if asset.width == project.width, asset.height == project.height, fps == project.fps { return }
         let alert = EditroomAlert()
-        alert.messageText = "Match the sequence to “\(asset.name)”?"
-        alert.informativeText = "\(asset.width) × \(asset.height) · \(InspectorView.fpsLabel(fps))\nThe sequence is currently \(project.width) × \(project.height) · \(InspectorView.fpsLabel(project.fps))."
-        alert.addButton(withTitle: "Match")
+        alert.messageText = "是否使序列匹配“\(asset.name)”？"
+        alert.informativeText = "\(asset.width) × \(asset.height) · \(InspectorView.fpsLabel(fps))\n当前序列为 \(project.width) × \(project.height) · \(InspectorView.fpsLabel(project.fps))。"
+        alert.addButton(withTitle: "匹配")
         // Esc keeps the sequence as it is.
-        alert.addButton(withTitle: "Keep Current").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "保持当前设置").keyEquivalent = "\u{1b}"
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         mutate { p in
             p.width = asset.width
@@ -1844,11 +1844,11 @@ final class EditorModel: ObservableObject {
             let names = project.assets.filter { loose.contains($0.id) }.map(\.name) + folders.map { tree.name($0) }
             let alert = EditroomAlert()
             alert.messageText = names.count == 1
-                ? (folders.isEmpty ? "Delete “\(names[0])”?" : "Delete the folder “\(names[0])”?")
-                : "Delete \(names.count) items?"
-            alert.informativeText = "\(clipCount) clip\(clipCount == 1 ? " on the timeline uses" : "s on the timeline use") \(names.count == 1 ? "it" : "them") and will be deleted too. The files stay on your Mac, and Undo brings everything back."
-            alert.addButton(withTitle: "Delete")
-            alert.addButton(withTitle: "Cancel")
+                ? (folders.isEmpty ? "删除“\(names[0])”？" : "删除文件夹“\(names[0])”？")
+                : "删除这 \(names.count) 个项目？"
+            alert.informativeText = "时间线中有 \(clipCount) 个片段使用了\(names.count == 1 ? "它" : "它们")，这些片段也会一并删除。原文件仍保留在你的 Mac 上，撤销可恢复全部内容。"
+            alert.addButton(withTitle: "删除")
+            alert.addButton(withTitle: "取消")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
         let importing = importingFolders
@@ -2148,16 +2148,16 @@ final class EditorModel: ObservableObject {
     }
 
     /// Clip › Add Captions, or Remove Captions when the picked clips have them.
-    var captionsMenuTitle: String { !selection.isEmpty && hasCaptions(selection) ? "Remove Captions" : "Add Captions" }
+    var captionsMenuTitle: String { !selection.isEmpty && hasCaptions(selection) ? "移除字幕" : "添加字幕" }
 
     func captionsFromMenu() {
         if !selection.isEmpty, hasCaptions(selection) { return removeCaptions() }
         guard addCaptions() == 0 else { return }
         let alert = EditroomAlert()
-        alert.messageText = "Nothing to caption"
+        alert.messageText = "没有可生成字幕的内容"
         alert.informativeText = selection.isEmpty
-            ? "Captions come from what's said in clips of people talking. Add some to the timeline, or pick a clip with sound."
-            : "The picked clips have no sound to caption."
+            ? "字幕根据有人说话的片段自动生成。请先添加含有人声的片段到时间线，或选中一个包含声音的片段。"
+            : "所选片段不包含可识别的声音。"
         alert.runModal()
     }
 
@@ -2789,10 +2789,10 @@ final class EditorModel: ObservableObject {
             guard !quitting, isDirty, !project.clips.isEmpty else { return true }
             if fileURL != nil { autosaveNow(); return true }
             let alert = EditroomAlert()
-            alert.messageText = "Discard unsaved changes?"
-            alert.informativeText = "Your changes to “\(title)” will be lost."
-            alert.addButton(withTitle: "Discard")
-            alert.addButton(withTitle: "Cancel")
+            alert.messageText = "放弃未存储的更改？"
+            alert.informativeText = "你对“\(title)”所做的更改将会丢失。"
+            alert.addButton(withTitle: "放弃")
+            alert.addButton(withTitle: "取消")
             guard alert.runModal() == .alertFirstButtonReturn else { return false }
             dropUnsaved()
             return true
@@ -2800,11 +2800,11 @@ final class EditorModel: ObservableObject {
         commitLive()
         guard isDirty, !(project.clips.isEmpty && project.assets.isEmpty) else { return true }
         let alert = EditroomAlert()
-        alert.messageText = "Save changes to “\(title)”?"
-        alert.informativeText = "Your changes will be lost if you don't save them."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-        let dont = alert.addButton(withTitle: "Don't Save")
+        alert.messageText = "是否存储对“\(title)”的更改？"
+        alert.informativeText = "如果不存储，你的更改将会丢失。"
+        alert.addButton(withTitle: "存储")
+        alert.addButton(withTitle: "取消")
+        let dont = alert.addButton(withTitle: "不存储")
         dont.keyEquivalent = "d"
         dont.keyEquivalentModifierMask = .command
         switch alert.runModal() {
@@ -2865,7 +2865,7 @@ final class EditorModel: ObservableObject {
 
     func openRecent(_ url: URL) {
         guard FileManager.default.fileExists(atPath: url.path) else {
-            importError = "“\(url.lastPathComponent)” can't be found. It may have been moved or deleted."
+            importError = "找不到“\(url.lastPathComponent)”，它可能已被移动或删除。"
             return
         }
         Workspace.shared.open(url)
@@ -2918,7 +2918,7 @@ final class EditorModel: ObservableObject {
             isDirty = false
             lastSession = url.path
         } catch {
-            importError = "Couldn't save to \(url.lastPathComponent)."
+            importError = "无法存储到“\(url.lastPathComponent)”。"
         }
     }
 
@@ -3069,8 +3069,8 @@ final class EditorModel: ObservableObject {
         guard let asset = project.assets.first(where: { $0.id == id }) else { return }
         let original = URL(fileURLWithPath: asset.path)
         let panel = NSOpenPanel()
-        panel.message = "Locate “\(original.lastPathComponent)”"
-        panel.prompt = "Locate"
+        panel.message = "定位“\(original.lastPathComponent)”"
+        panel.prompt = "定位"
         panel.allowedContentTypes = Self.importTypes
         panel.allowsOtherFileTypes = true
         panel.nameFieldStringValue = original.lastPathComponent
@@ -3079,7 +3079,7 @@ final class EditorModel: ObservableObject {
             if await relink(id, to: url) {
                 if thenOthers, let next = missingAssets.first { locate(next.id, thenOthers: true) }
             } else {
-                importError = "“\(url.lastPathComponent)” can't be used in place of “\(original.lastPathComponent)”."
+                importError = "无法用“\(url.lastPathComponent)”替换“\(original.lastPathComponent)”。"
             }
         }
     }
@@ -3091,20 +3091,20 @@ final class EditorModel: ObservableObject {
         if let f = project.folders?.first(where: { f in !MediaFolder.isFolder(f.path) && missing.contains { MediaFolder.contains(f.path, $0.path) } }) {
             let n = missing.filter { MediaFolder.contains(f.path, $0.path) }.count
             let alert = EditroomAlert()
-            alert.messageText = "The folder “\(f.name)” is missing"
-            alert.informativeText = "\(n) item\(n == 1 ? " in it can't" : "s in it can't") be found. Locate the folder and everything in it is found again."
-            alert.addButton(withTitle: "Locate…")
-            alert.addButton(withTitle: "Not Now")
+            alert.messageText = "找不到文件夹“\(f.name)”"
+            alert.informativeText = "其中有 \(n) 个项目丢失。重新定位该文件夹即可自动找回里面的全部文件。"
+            alert.addButton(withTitle: "定位…")
+            alert.addButton(withTitle: "暂不")
             if alert.runModal() == .alertFirstButtonReturn { locateFolder(f.id) }
             return
         }
         let names = missing.prefix(6).map { URL(fileURLWithPath: $0.path).lastPathComponent }
         let alert = EditroomAlert()
-        alert.messageText = missing.count == 1 ? "1 media file is missing" : "\(missing.count) media files are missing"
+        alert.messageText = "\(missing.count) 个媒体文件丢失"
         alert.informativeText = names.joined(separator: "\n") + (missing.count > names.count ? "\n…" : "")
-            + "\n\nLocate one and any others in the same folder are found too."
-        alert.addButton(withTitle: "Locate…")
-        alert.addButton(withTitle: "Not Now")
+            + "\n\n定位其中一个文件后，同一文件夹内的其他丢失文件也会自动找回。"
+        alert.addButton(withTitle: "定位…")
+        alert.addButton(withTitle: "暂不")
         if alert.runModal() == .alertFirstButtonReturn { locate(first.id, thenOthers: true) }
     }
 }

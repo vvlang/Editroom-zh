@@ -218,7 +218,7 @@ final class MagicShow: NSObject {
         state.busy = true
         state.status = nil
         // The thinking show while it studies the clips (one already running, for a request being read, carries on).
-        let thinking = MagicThinking.current ?? MagicThinking.begin(model: model, name: "Local", color: NSColor(white: 0.95, alpha: 1))
+        let thinking = MagicThinking.current ?? MagicThinking.begin(model: model, name: "本地", color: NSColor(white: 0.95, alpha: 1))
         thinking?.look()
         let visualIDs = Set(visuals.map(\.id))
         let run = runID
@@ -265,7 +265,7 @@ final class MagicShow: NSObject {
             MagicThinking.current?.analyze(assets: visualIDs)
             let found = await analyze(visuals, song: song) { done, total in
                 guard run == runID else { return }
-                state.status = done < total ? "Analyzing \(done) of \(total)" : nil
+                state.status = done < total ? "正在分析 \(done)/\(total)" : nil
             }
             // Stopped meanwhile: nothing to do.
             guard run == runID else { return }
@@ -576,7 +576,7 @@ final class MagicShow: NSObject {
     // MARK: Setup
 
     private func begin() {
-        if !agentMode { MagicState.shared.stage = "Editing" }
+        if !agentMode { MagicState.shared.stage = "剪辑中" }
         model.pause()
         model.selection = []
         model.rebuildSuspended = true
@@ -936,7 +936,7 @@ final class MagicShow: NSObject {
         c.chipText.foregroundColor = Theme.NS.textDim.cgColor
         c.chipText.frame = CGRect(x: 8, y: 2.5, width: c.chip.frame.width - 16, height: 13)
         let before = plan.base.clip(c.clip)?.grade
-        c.chipText.string = before?.look == nil ? "None" : before!.lookLabel
+        c.chipText.string = before?.look == nil ? "无" : before!.localizedLookLabel
         c.chip.addSublayer(c.chipText)
 
         for (i, key) in MagicGradeKey.allCases.enumerated() {
@@ -1429,8 +1429,8 @@ final class MagicShow: NSObject {
                 case .look(_, let name):
                     let picked = t >= s.end
                     let was = plan.base.clip(c.clip)?.grade
-                    c.chipText.string = picked ? (BuiltInLook.named(name) != nil ? name : URL(fileURLWithPath: name).deletingPathExtension().lastPathComponent)
-                        : (was?.look == nil ? "None" : was!.lookLabel)
+                    c.chipText.string = picked ? (BuiltInLook.named(name) != nil ? BuiltInLook.displayName(for: name) : URL(fileURLWithPath: name).deletingPathExtension().lastPathComponent)
+                        : (was?.look == nil ? "无" : was!.localizedLookLabel)
                     c.chipText.foregroundColor = (picked ? Theme.NS.text : Theme.NS.textDim).cgColor
                     c.chip.borderColor = (t >= s.start && t < s.end + 0.1 ? NSColor.white.withAlphaComponent(0.5) : NSColor(white: 1, alpha: 0.08)).cgColor
                 case .grade(_, let key, let to):

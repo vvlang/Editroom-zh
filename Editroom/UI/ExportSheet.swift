@@ -40,14 +40,14 @@ struct ExportSheet: View {
             return ("\(item.0) (\(Int(s.width)) × \(Int(s.height)))", h)
         }
         let source = size(nil)
-        return [("Source (\(Int(source.width)) × \(Int(source.height)))", nil)] + scaled
+        return [("源分辨率 (\(Int(source.width)) × \(Int(source.height)))", nil)] + scaled
     }
 
     private var isVideo: Bool { settings.format == .mp4 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Export")
+            Text("导出")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(SheetStyle.text)
                 .padding(.bottom, 16)
@@ -73,11 +73,11 @@ struct ExportSheet: View {
     }
 
     static let loudnessTargets: [(String, Double?)] = [
-        ("As mixed", nil), ("−14 LUFS · web, YouTube", -14), ("−16 LUFS · podcasts", -16), ("−23 LUFS · broadcast", -23),
+        ("保持原混音", nil), ("−14 LUFS · 网络 / YouTube", -14), ("−16 LUFS · 播客", -16), ("−23 LUFS · 广播电视", -23),
     ]
 
     static func loudnessLabel(_ v: Double?) -> String {
-        guard let v else { return "As mixed" }
+        guard let v else { return "保持原混音" }
         return "\(Int(v)) LUFS".replacingOccurrences(of: "-", with: "−")
     }
 
@@ -89,7 +89,7 @@ struct ExportSheet: View {
     private var form: some View {
         let h = Self.fieldHeight
         return VStack(spacing: 8) {
-            row("Filename") {
+            row("文件名") {
                 HStack(spacing: 0) {
                     TextField("", text: $name)
                         .textFieldStyle(.plain)
@@ -108,32 +108,32 @@ struct ExportSheet: View {
                 .contentShape(Rectangle())
                 .onTapGesture { nameFocused = true }
             }
-            row("Location") {
+            row("位置") {
                 FolderButton(folder: folder, height: h, action: chooseFolder)
             }
             if let r = model.project.playRange {
-                row("Range") {
-                    SheetMenu(label: settings.rangeOnly ? "In to out · " + RangeReadout.length(r.end - r.start) : "Whole timeline", height: h) {
-                        Button("In to out · " + RangeReadout.length(r.end - r.start)) { settings.rangeOnly = true; player.load(model, project: settings.output(model.project)) }
-                        Button("Whole timeline") { settings.rangeOnly = false; player.load(model, project: model.project) }
+                row("范围") {
+                    SheetMenu(label: settings.rangeOnly ? "入点到出点 · " + RangeReadout.length(r.end - r.start) : "整个时间线", height: h) {
+                        Button("入点到出点 · " + RangeReadout.length(r.end - r.start)) { settings.rangeOnly = true; player.load(model, project: settings.output(model.project)) }
+                        Button("整个时间线") { settings.rangeOnly = false; player.load(model, project: model.project) }
                     }
                 }
             }
-            row("Format") {
-                SheetMenu(label: isVideo ? "MP4 Video" : "WAV Audio", symbol: isVideo ? "film" : "waveform", height: h) {
-                    Button("MP4 Video") { settings.format = .mp4 }
-                    Button("WAV Audio") { settings.format = .wav }
+            row("格式") {
+                SheetMenu(label: isVideo ? "MP4 视频" : "WAV 音频", symbol: isVideo ? "film" : "waveform", height: h) {
+                    Button("MP4 视频") { settings.format = .mp4 }
+                    Button("WAV 音频") { settings.format = .wav }
                 }
             }
             if isVideo {
-                row("Resolution") {
+                row("分辨率") {
                     SheetMenu(label: heights.first { $0.1 == settings.height }?.0 ?? heights[0].0, height: h) {
                         ForEach(heights, id: \.0) { item in
                             Button(item.0) { settings.height = item.1 }
                         }
                     }
                 }
-                row("Shape") {
+                row("画幅") {
                     SheetMenu(label: settings.shape.label, height: h) {
                         ForEach(ExportSettings.Shape.allCases, id: \.self) { shape in
                             Button(shape.label) {
@@ -143,12 +143,12 @@ struct ExportSheet: View {
                         }
                     }
                 }
-                row("Codec") {
+                row("编码器") {
                     // An HDR project is always 10-bit HEVC in HLG (H.264 can't carry HDR).
                     if model.project.isHDR {
                         SheetMenu(label: "HEVC · HDR (HLG)", height: h) {
                             Button("HEVC · HDR (HLG, 10-bit)") {}
-                            Text("H.264 can't carry HDR. For an SDR file, set the sequence to SDR.")
+                            Text("H.264 不支持 HDR。如需导出 SDR 文件，请先将序列设为 SDR。")
                         }
                     } else {
                         SheetMenu(label: settings.codec.rawValue, height: h) {
@@ -158,18 +158,18 @@ struct ExportSheet: View {
                         }
                     }
                 }
-                row("Quality") {
-                    SheetMenu(label: settings.quality == .high ? "High" : "Web", height: h) {
-                        Button("High") { settings.quality = .high }
-                        Button("Web") { settings.quality = .web }
+                row("质量") {
+                    SheetMenu(label: settings.quality == .high ? "高质量" : "网页", height: h) {
+                        Button("高质量") { settings.quality = .high }
+                        Button("网页") { settings.quality = .web }
                     }
                 }
             }
             // Whether there's sound, and how loud: one menu ("No audio" only for video; a WAV is its sound).
-            row("Audio") {
-                SheetMenu(label: isVideo && !settings.includeAudio ? "No audio" : Self.loudnessLabel(settings.loudness), height: h) {
+            row("音频") {
+                SheetMenu(label: isVideo && !settings.includeAudio ? "无音频" : Self.loudnessLabel(settings.loudness), height: h) {
                     if isVideo {
-                        Button("No audio") { settings.includeAudio = false }
+                        Button("无音频") { settings.includeAudio = false }
                         Divider()
                     }
                     ForEach(Self.loudnessTargets, id: \.0) { item in
@@ -209,7 +209,7 @@ struct ExportSheet: View {
                     if isVideo, Upscaler.shared.available, max(size.width, size.height) > CGFloat(max(p.width, p.height)) + 1 {
                         HStack(spacing: 5) {
                             Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 9.5, weight: .semibold))
-                            Text("Upscaled from \(min(p.width, p.height))p").font(.system(size: 11, weight: .medium))
+                            Text("由 \(min(p.width, p.height))p 超分放大").font(.system(size: 11, weight: .medium))
                         }
                         .foregroundStyle(Color(hex: 0xF2F2F0))
                         .padding(.horizontal, 7)
@@ -292,7 +292,7 @@ struct ExportSheet: View {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.directoryURL = folder
-        panel.prompt = "Choose"
+        panel.prompt = "选择"
         if panel.runModal() == .OK, let url = panel.url { folder = url }
     }
 
@@ -309,16 +309,16 @@ struct ExportSheet: View {
         let url = folder.appendingPathComponent(clean + "." + settings.fileExtension)
         if FileManager.default.fileExists(atPath: url.path) {
             let alert = EditroomAlert()
-            alert.messageText = "Replace “\(url.lastPathComponent)”?"
-            alert.informativeText = "A file with this name already exists in \(folder.lastPathComponent)."
-            alert.addButton(withTitle: "Replace")
-            alert.addButton(withTitle: "Cancel")
+            alert.messageText = "替换“\(url.lastPathComponent)”？"
+            alert.informativeText = "文件夹“\(folder.lastPathComponent)”中已存在同名文件。"
+            alert.addButton(withTitle: "替换")
+            alert.addButton(withTitle: "取消")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
         model.commitLive()
         let p = model.project
         if settings.format == .wav && !p.clips.contains(where: { $0.kind == .audio }) {
-            failure = "There's no audio on the timeline."
+            failure = "时间线上没有音频。"
             return
         }
         model.setExportTarget(name: clean, directory: folder.path)
@@ -344,8 +344,8 @@ struct ExportSheet: View {
 
     private var buttons: some View {
         HStack(spacing: 8) {
-            PillButton(title: "Cancel", prominent: false, large: true, shortcut: .cancelAction) { model.showExport = false }
-            PillButton(title: "Export", prominent: true, large: true, shortcut: .defaultAction) { start() }
+            PillButton(title: "取消", prominent: false, large: true, shortcut: .cancelAction) { model.showExport = false }
+            PillButton(title: "导出", prominent: true, large: true, shortcut: .defaultAction) { start() }
                 .disabled(model.project.duration <= 0)
         }
     }
@@ -376,7 +376,7 @@ private struct FolderButton: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
-        .help("Choose where exports are saved")
+        .help("选择导出文件的保存位置")
     }
 }
 
@@ -533,7 +533,7 @@ private struct PreviewPlayerBox: View {
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
         .onTapGesture { player.toggle() }
-        .help("Play preview")
+        .help("播放预览")
     }
 }
 

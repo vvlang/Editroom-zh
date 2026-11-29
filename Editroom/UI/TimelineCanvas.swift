@@ -1089,32 +1089,32 @@ final class TimelineCanvas: NSView {
         if inCaptionRow(p) {
             if let b = captionHit(at: p) {
                 if !model.captionSelection.contains(b.id) { model.selectCaptions([b.id]) }
-                menu.addItem(ActionItem("Edit Caption") {
+                menu.addItem(ActionItem("编辑字幕") {
                     model.seek(to: (b.start + b.end) / 2)
                     model.captionEditRequest = b.id
                 })
-                menu.addItem(ActionItem(model.captionSelection.count > 1 ? "Delete Captions" : "Delete Caption") { model.deleteSelectedCaptions() })
-                menu.addItem(ActionItem("Remove Captions from Clip") { model.removeCaptions(from: [b.clipID]) })
+                menu.addItem(ActionItem(model.captionSelection.count > 1 ? "删除所选字幕" : "删除字幕") { model.deleteSelectedCaptions() })
+                menu.addItem(ActionItem("移除此片段的字幕") { model.removeCaptions(from: [b.clipID]) })
                 menu.addItem(.separator())
             }
             let hidden = model.project.captions?.hidden ?? false
-            menu.addItem(ActionItem(hidden ? "Show Captions" : "Hide Captions") { model.setCaptionsHidden(!hidden) })
-            menu.addItem(ActionItem("Delete Caption Track") { model.removeCaptionTrack() })
+            menu.addItem(ActionItem(hidden ? "显示字幕" : "隐藏字幕") { model.setCaptionsHidden(!hidden) })
+            menu.addItem(ActionItem("删除字幕轨道") { model.removeCaptionTrack() })
             return menu
         }
 
         if let h = hit(at: p) {
             if !model.selection.contains(h.clip.id) { model.selection = model.project.linked([h.clip.id]) }
             let t = model.playhead
-            menu.addItem(ActionItem("Split at Playhead", enabled: t > h.clip.start && t < h.clip.end) { model.splitAtPlayhead() })
-            menu.addItem(ActionItem("Detach Audio", enabled: model.selectionIsLinked) { model.detachAudio() })
-            menu.addItem(ActionItem("Reveal in Media", enabled: h.clip.assetID.flatMap { model.project.asset($0) } != nil) { model.revealInMedia(h.clip.id) })
+            menu.addItem(ActionItem("在播放头处分割", enabled: t > h.clip.start && t < h.clip.end) { model.splitAtPlayhead() })
+            menu.addItem(ActionItem("分离音频", enabled: model.selectionIsLinked) { model.detachAudio() })
+            menu.addItem(ActionItem("在媒体中显示", enabled: h.clip.assetID.flatMap { model.project.asset($0) } != nil) { model.revealInMedia(h.clip.id) })
             if h.clip.kind.usesSource {
-                menu.addItem(ActionItem("Freeze Frame at Playhead", enabled: h.clip.kind == .video && !h.clip.isFreeze && t >= h.clip.start && t < h.clip.end) { model.freezeFrame() })
-                menu.addItem(ActionItem(!h.clip.isReversed ? "Reverse" : "Play Forwards", enabled: !h.clip.isFreeze) { model.reverseSelection() })
+                menu.addItem(ActionItem("在播放头处定格帧", enabled: h.clip.kind == .video && !h.clip.isFreeze && t >= h.clip.start && t < h.clip.end) { model.freezeFrame() })
+                menu.addItem(ActionItem(!h.clip.isReversed ? "倒放" : "正向播放", enabled: !h.clip.isFreeze) { model.reverseSelection() })
             }
             if h.clip.playsSource {
-                let speed = NSMenuItem(title: "Speed", action: nil, keyEquivalent: "")
+                let speed = NSMenuItem(title: "速度", action: nil, keyEquivalent: "")
                 let sub = NSMenu()
                 sub.autoenablesItems = false
                 for pct in [25, 50, 100, 200, 400, 800, 1600, 3000] {
@@ -1130,7 +1130,7 @@ final class TimelineCanvas: NSView {
                     let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
                     let sub = NSMenu()
                     sub.autoenablesItems = false
-                    sub.addItem(ActionItem("None", checked: clip.transitionIn == nil) { model.setTransition(into: clip.id, nil) })
+                    sub.addItem(ActionItem("无", checked: clip.transitionIn == nil) { model.setTransition(into: clip.id, nil) })
                     sub.addItem(.separator())
                     for kind in TransitionKind.allCases {
                         sub.addItem(ActionItem(kind.label, checked: clip.transitionIn?.kind == kind) {
@@ -1142,22 +1142,22 @@ final class TimelineCanvas: NSView {
                     item.submenu = sub
                     return item
                 }
-                if project.previous(touching: h.clip) != nil { menu.addItem(transitionMenu("Transition In", into: h.clip)) }
-                if let next = project.next(touching: h.clip) { menu.addItem(transitionMenu("Transition Out", into: next)) }
+                if project.previous(touching: h.clip) != nil { menu.addItem(transitionMenu("入场转场", into: h.clip)) }
+                if let next = project.next(touching: h.clip) { menu.addItem(transitionMenu("出场转场", into: next)) }
             }
             if h.clip.kind == .audio {
-                menu.addItem(ActionItem("Even Out Levels") { model.evenOutLevels() })
+                menu.addItem(ActionItem("均衡音频电平") { model.evenOutLevels() })
             }
             // Captions from what's said in the clip's sound.
             if !model.project.captionTargets(model.selection).isEmpty {
                 if model.hasCaptions(model.selection) {
-                    menu.addItem(ActionItem("Remove Captions") { model.removeCaptions() })
+                    menu.addItem(ActionItem("移除字幕") { model.removeCaptions() })
                 } else {
-                    menu.addItem(ActionItem("Add Captions", enabled: Transcripts.available) { model.addCaptions() })
+                    menu.addItem(ActionItem("添加字幕", enabled: Transcripts.available) { model.addCaptions() })
                 }
             }
             if h.clip.fadeIn > 0 || h.clip.fadeOut > 0 {
-                menu.addItem(ActionItem("Remove Fades") {
+                menu.addItem(ActionItem("移除淡入淡出") {
                     let ids = model.selection
                     model.mutate { proj in
                         for i in proj.clips.indices where ids.contains(proj.clips[i].id) {
@@ -1170,35 +1170,35 @@ final class TimelineCanvas: NSView {
             // Everything about the clip, then just its grade (Color, Hue/Saturation and Levels).
             menu.addItem(.separator())
             let groups = Set(model.project.clips.filter { model.selection.contains($0.id) }.map { $0.linkID ?? $0.id }).count
-            menu.addItem(ActionItem("Copy Properties", enabled: model.canCopyProperties) { model.copyProperties() })
-            menu.addItem(ActionItem(groups > 1 ? "Paste Properties to \(groups) Clips" : "Paste Properties", enabled: model.canPasteProperties) { model.pasteProperties() })
+            menu.addItem(ActionItem("拷贝属性", enabled: model.canCopyProperties) { model.copyProperties() })
+            menu.addItem(ActionItem(groups > 1 ? "粘贴属性到 \(groups) 个片段" : "粘贴属性", enabled: model.canPasteProperties) { model.pasteProperties() })
             if h.clip.kind != .audio {
-                menu.addItem(ActionItem("Copy Grade", enabled: model.canCopyGrade) { model.copyGrade() })
+                menu.addItem(ActionItem("拷贝调色", enabled: model.canCopyGrade) { model.copyGrade() })
                 let count = model.project.clips.filter { model.selection.contains($0.id) && $0.kind != .audio }.count
-                menu.addItem(ActionItem(count > 1 ? "Paste Grade to \(count) Clips" : "Paste Grade", enabled: model.canPasteGrade) { model.pasteGrade() })
+                menu.addItem(ActionItem(count > 1 ? "粘贴调色到 \(count) 个片段" : "粘贴调色", enabled: model.canPasteGrade) { model.pasteGrade() })
             }
             if h.clip.kind == .video, let asset = model.project.asset(h.clip.assetID ?? UUID()) {
                 menu.addItem(.separator())
-                menu.addItem(ActionItem("Match Sequence to Clip", enabled: !model.sequenceMatches(asset)) { model.matchSequence(to: asset) })
+                menu.addItem(ActionItem("使序列匹配片段", enabled: !model.sequenceMatches(asset)) { model.matchSequence(to: asset) })
             }
             menu.addItem(.separator())
-            menu.addItem(ActionItem("Delete") { model.deleteSelection() })
-            menu.addItem(ActionItem("Ripple Delete") { model.deleteSelection(ripple: true) })
+            menu.addItem(ActionItem("删除") { model.deleteSelection() })
+            menu.addItem(ActionItem("波纹删除") { model.deleteSelection(ripple: true) })
         } else {
             // Empty space on a track: offer to close the gap here, or every gap on the track.
             if case .track(let track, _) = lane(atY: p.y), !track.locked {
                 let t = time(atX: p.x)
-                menu.addItem(ActionItem("Delete Gap", enabled: model.project.gap(on: track.id, at: t) != nil) {
+                menu.addItem(ActionItem("删除空隙", enabled: model.project.gap(on: track.id, at: t) != nil) {
                     model.deleteGap(on: track.id, at: t)
                 })
-                menu.addItem(ActionItem("Close All Gaps on Track") { model.closeAllGaps(on: [track.id]) })
+                menu.addItem(ActionItem("关闭轨道上所有空隙") { model.closeAllGaps(on: [track.id]) })
                 menu.addItem(.separator())
             }
-            menu.addItem(ActionItem("Add Video Track") { model.addTrack(.video) })
-            menu.addItem(ActionItem("Add Audio Track") { model.addTrack(.audio) })
+            menu.addItem(ActionItem("添加视频轨道") { model.addTrack(.video) })
+            menu.addItem(ActionItem("添加音频轨道") { model.addTrack(.audio) })
             if case .track(let track, _) = lane(atY: p.y), model.project.tracks(track.kind).count > 1 {
                 menu.addItem(.separator())
-                menu.addItem(ActionItem("Delete Track") { model.removeTrack(track.id) })
+                menu.addItem(ActionItem("删除轨道") { model.removeTrack(track.id) })
             }
         }
         return menu
@@ -1389,7 +1389,7 @@ final class TimelineCanvas: NSView {
 
         // An empty timeline says how to fill it, across V1.
         if project.clips.isEmpty, ghosts.isEmpty, let v1 = project.videoTracks.first, let band = layout.band(for: v1.id) {
-            let hint = NSAttributedString(string: "Drag media here, or double-click it in the library", attributes: Self.hintAttrs)
+            let hint = NSAttributedString(string: "将媒体拖到此处，或在媒体库中双击添加", attributes: Self.hintAttrs)
             let size = hint.size()
             let y = ruler + band.y - view.scrollY + (band.height - size.height) / 2
             hint.draw(at: CGPoint(x: (bounds.width - size.width) / 2, y: y))
@@ -1600,9 +1600,9 @@ final class TimelineCanvas: NSView {
     private func drawCaptions(_ ctx: CGContext, lane: CGRect, dim: Bool) {
         let blocks = shownCaptions
         if blocks.isEmpty {
-            let note = model.captionsWaiting ? "Listening for what's said…"
-                : Transcripts.shared.unsupportedLanguage.map { "\($0) speech can't be transcribed on this Mac yet" }
-                ?? "No speech heard in the captioned clips"
+            let note = model.captionsWaiting ? "正在识别语音…"
+                : Transcripts.shared.unsupportedLanguage.map { "此 Mac 暂不支持转写\($0)语音" }
+                ?? "所选字幕片段中未检测到语音"
             let hint = NSAttributedString(string: note, attributes: Self.hintAttrs)
             hint.draw(at: CGPoint(x: 12, y: lane.midY - hint.size().height / 2))
             return
@@ -1879,8 +1879,8 @@ final class TimelineCanvas: NSView {
             // Files from Finder being dropped have no library item yet: their outline shows the file's name, not "Missing".
             var label = c.assetID == nil && c.kind.usesSource && ghosts.contains(where: { $0.id == c.id })
                 ? (fileGhostLabel ?? "") : model.project.name(of: c)
-            if c.isFreeze { label += "   Freeze" } else if abs(c.speed - 1) > 0.001 { label += "   \(Int((c.speed * 100).rounded()))%" }
-            if c.isReversed { label += "   Reversed" }
+            if c.isFreeze { label += "   定格" } else if abs(c.speed - 1) > 0.001 { label += "   \(Int((c.speed * 100).rounded()))%" }
+            if c.isReversed { label += "   倒放" }
             if c.kind == .audio, abs(c.gainDB) > 0.05 { label += "   " + formatDB(c.gainDB) }
             var lx = max(r.minX, 0) + 8
             if r.width > 36, c.fadeIn > 0 { lx = max(lx, fadeHandleX(c, r, fadeIn: true) + 10) }
@@ -1900,7 +1900,7 @@ final class TimelineCanvas: NSView {
                 ctx.saveGState()
                 if allOff { ctx.setAlpha(0.45) }
                 drawGradeWheel(center: CGPoint(x: x + 4.5, y: r.minY + 9.5), radius: 4.5, ctx: ctx)
-                let tag = colorGrade?.look != nil ? colorGrade!.lookLabel : "Graded"
+                let tag = colorGrade?.look != nil ? colorGrade!.localizedLookLabel : "已调色"
                 var attrs = Self.labelAttrs
                 if allOff { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
                 (tag as NSString).draw(at: CGPoint(x: x + 13, y: r.minY + 2.5), withAttributes: attrs)
@@ -2227,7 +2227,7 @@ struct MarkerPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("MARKER").font(Theme.label()).tracking(1.2).foregroundStyle(Theme.textFaint)
+                Text("标记").font(Theme.label()).tracking(1.2).foregroundStyle(Theme.textFaint)
                 Spacer()
                 if let m = marker {
                     Text(Timecode.string(m.time, fps: model.project.fps))
@@ -2235,7 +2235,7 @@ struct MarkerPanel: View {
                         .foregroundStyle(Theme.textFaint)
                 }
             }
-            TextField("Name", text: $name)
+            TextField("名称", text: $name)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(Theme.text)
@@ -2261,14 +2261,14 @@ struct MarkerPanel: View {
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .help(tint.rawValue.capitalized)
+                    .help(Self.tintName(tint))
                 }
                 Spacer()
                 Button { model.deleteMarker(id) } label: {
                     Glyph(symbol: "trash", size: 12).foregroundStyle(Theme.textDim).frame(width: 22, height: 22).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Delete Marker")
+                .help("删除标记")
             }
             let all = model.project.markerList
             if all.count > 1 {
@@ -2291,6 +2291,17 @@ struct MarkerPanel: View {
         .background(Theme.panel)
         .onAppear { name = marker?.name ?? ""; nameFocused = true }
         .onChange(of: id) { _, _ in name = marker?.name ?? "" }
+    }
+
+    private static func tintName(_ tint: Marker.Tint) -> String {
+        switch tint {
+        case .white: "白色"
+        case .yellow: "黄色"
+        case .green: "绿色"
+        case .blue: "蓝色"
+        case .purple: "紫色"
+        case .red: "红色"
+        }
     }
 }
 

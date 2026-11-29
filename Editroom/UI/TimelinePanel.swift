@@ -39,24 +39,24 @@ struct TimelineToolbar: View {
         // Left: tools and the edits they go with. Right: editing modes and zoom.
         HStack(spacing: 8) {
             HStack(spacing: 2) {
-                ToolKey(symbol: "cursorarrow", on: model.tool == .move, help: "Select (V or A)") { model.tool = .move }
-                ToolKey(symbol: "scissors", on: model.tool == .cut, help: "Cut (C)") { model.tool = .cut }
+                ToolKey(symbol: "cursorarrow", on: model.tool == .move, help: "选择工具 (V 或 A)") { model.tool = .move }
+                ToolKey(symbol: "scissors", on: model.tool == .cut, help: "切割工具 (C)") { model.tool = .cut }
             }
             .padding(3)
             .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.bg))
-            TextAction(title: "Split", help: "Split at Playhead (⌘K)") { model.splitAtPlayhead() }
-            TextAction(title: "Delete", help: "Delete (⌫)") { model.deleteSelected() }
+            TextAction(title: "分割", help: "在播放头处分割 (⌘K)") { model.splitAtPlayhead() }
+            TextAction(title: "删除", help: "删除 (⌫)") { model.deleteSelected() }
                 .disabled(model.selection.isEmpty && model.mediaSelection.isEmpty && model.folderSelection.isEmpty)
             if model.project.inPoint != nil || model.project.outPoint != nil {
                 RangeReadout(model: model).padding(.leading, 4)
             }
             Spacer()
-            ToggleChip(title: "Strip", on: model.thumbnails, help: "Filmstrip: pictures in clips. Off shows clips as flat color by type") { model.thumbnails.toggle() }
-            ToggleChip(title: "Snap", on: model.snapping, help: "Snapping (S)") { model.snapping.toggle() }
-            ToggleChip(title: "Sticky", on: model.sticky, help: "Sticky Edges (R): clips touching a clip that changes length move with it") { model.sticky.toggle() }
-            ToggleChip(title: "Skim", on: model.skimming, help: "Skimming (K): hover the timeline to preview frames") { model.skimming.toggle() }
-            ToggleChip(title: "Audio", on: model.audioScrub, help: "Audio Scrubbing (⇧S): hear sound while dragging the playhead or skimming") { model.audioScrub.toggle() }
-            IconButton(symbol: "arrow.left.and.right", help: "Zoom to Fit (⇧Z)") { model.zoomToFit() }
+            ToggleChip(title: "缩略图", on: model.thumbnails, help: "胶片缩略图：在片段上显示画面；关闭后按类型显示纯色") { model.thumbnails.toggle() }
+            ToggleChip(title: "吸附", on: model.snapping, help: "吸附 (S)") { model.snapping.toggle() }
+            ToggleChip(title: "粘性", on: model.sticky, help: "粘性边缘 (R)：调整片段长度时，相邻片段随之移动") { model.sticky.toggle() }
+            ToggleChip(title: "浏览", on: model.skimming, help: "浏览 (K)：鼠标悬停在时间线上时预览画面") { model.skimming.toggle() }
+            ToggleChip(title: "音频", on: model.audioScrub, help: "音频刮擦 (⇧S)：拖动播放头或浏览时试听声音") { model.audioScrub.toggle() }
+            IconButton(symbol: "arrow.left.and.right", help: "缩放以适合 (⇧Z)") { model.zoomToFit() }
                 .padding(.leading, 4)
         }
         .padding(.horizontal, 12)
@@ -75,8 +75,8 @@ struct RangeReadout: View {
         let p = model.project
         let range = p.playRange
         HStack(spacing: 6) {
-            point("In", p.inPoint ?? 0)
-            point("Out", p.outPoint ?? p.duration)
+            point("入点", p.inPoint ?? 0)
+            point("出点", p.outPoint ?? p.duration)
             if let r = range {
                 Text("· " + Self.length(r.end - r.start))
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
@@ -90,7 +90,7 @@ struct RangeReadout: View {
             }
             .buttonStyle(.plain)
             .onHover { hoveringClear = $0 }
-            .help("Clear In and Out (⇧X)")
+            .help("清除入点和出点 (⇧X)")
         }
         .padding(.leading, 10).padding(.trailing, 4)
         .frame(height: 24)
@@ -108,7 +108,7 @@ struct RangeReadout: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Go to \(label) (\(label == "In" ? "I" : "O") sets it)")
+        .help("前往\(label)（按 \(label == "入点" ? "I" : "O") 设定）")
     }
 
     static func length(_ s: Double) -> String {
@@ -465,10 +465,10 @@ struct TrackHeaders: View {
                         .frame(width: TimelineLayout.headerWidth, height: TimelineLayout.captionRow)
                         .offset(y: ruler + cy - view.scrollY)
                 }
-                AddTrackButton(label: "Video") { model.addTrack(.video) }
+                AddTrackButton(label: "视频") { model.addTrack(.video) }
                     .frame(width: TimelineLayout.headerWidth, height: TimelineLayout.zone)
                     .offset(y: ruler + layout.videoZoneY - view.scrollY)
-                AddTrackButton(label: "Audio") { model.addTrack(.audio) }
+                AddTrackButton(label: "音频") { model.addTrack(.audio) }
                     .frame(width: TimelineLayout.headerWidth, height: TimelineLayout.zone)
                     .offset(y: ruler + layout.audioZoneY - view.scrollY)
 
@@ -496,10 +496,10 @@ struct CaptionHeader: View {
                 .font(Theme.mono(11.5, .semibold))
                 .foregroundStyle(track.hidden ? Theme.textFaint : Theme.text)
                 .frame(width: 24, alignment: .leading)
-            MiniKey(symbol: track.hidden ? "eye.slash" : "eye", on: track.hidden, help: track.hidden ? "Show Captions" : "Hide Captions") {
+            MiniKey(symbol: track.hidden ? "eye.slash" : "eye", on: track.hidden, help: track.hidden ? "显示字幕" : "隐藏字幕") {
                 model.setCaptionsHidden(!track.hidden)
             }
-            Text("Captions")
+            Text("字幕")
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(focused ? Theme.text : Theme.textDim)
                 .padding(.leading, 4)
@@ -512,11 +512,11 @@ struct CaptionHeader: View {
         .overlay(Hairline(), alignment: .bottom)
         .contentShape(Rectangle())
         .onTapGesture { model.focusCaptions() }
-        .help("Captions: click for their style")
+        .help("字幕：点击调整样式")
         .contextMenu {
-            Button(track.hidden ? "Show Captions" : "Hide Captions") { model.setCaptionsHidden(!track.hidden) }
+            Button(track.hidden ? "显示字幕" : "隐藏字幕") { model.setCaptionsHidden(!track.hidden) }
             Divider()
-            Button("Delete Caption Track") { model.removeCaptionTrack() }
+            Button("删除字幕轨道") { model.removeCaptionTrack() }
         }
     }
 }
@@ -542,7 +542,7 @@ struct AddTrackButton: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
-        .help("Add \(label) Track")
+        .help("添加\(label)轨道")
     }
 }
 
@@ -567,19 +567,19 @@ struct TrackHeader: View {
                     Image(systemName: "arrow.down")
                         .font(.system(size: 7, weight: .heavy))
                         .foregroundStyle(Theme.accent)
-                        .help("Ducks under another track")
+                        .help("自动闪避其他轨道")
                 }
             }
             .frame(width: 24, alignment: .leading)
             if track.kind == .audio {
-                LetterToggle(letter: "M", on: track.muted, color: Theme.text, help: "Mute") { update { $0.muted.toggle() } }
-                LetterToggle(letter: "S", on: track.solo, color: Theme.text, help: "Solo") { update { $0.solo.toggle() } }
+                LetterToggle(letter: "M", on: track.muted, color: Theme.text, help: "静音") { update { $0.muted.toggle() } }
+                LetterToggle(letter: "S", on: track.solo, color: Theme.text, help: "独奏") { update { $0.solo.toggle() } }
             } else {
-                MiniKey(symbol: track.hidden ? "eye.slash" : "eye", on: track.hidden, help: track.hidden ? "Show" : "Hide") {
+                MiniKey(symbol: track.hidden ? "eye.slash" : "eye", on: track.hidden, help: track.hidden ? "显示" : "隐藏") {
                     update { $0.hidden.toggle() }
                 }
             }
-            MiniKey(symbol: "lock", on: track.locked, help: track.locked ? "Unlock" : "Lock") {
+            MiniKey(symbol: "lock", on: track.locked, help: track.locked ? "解锁" : "锁定") {
                 update { $0.locked.toggle() }
             }
             Spacer(minLength: 0)
@@ -603,8 +603,8 @@ struct TrackHeader: View {
         .contextMenu {
             if track.kind == .audio {
                 let others = model.project.audioTracks.enumerated().filter { $0.element.id != track.id }
-                Menu("Duck Under") {
-                    Toggle("None", isOn: Binding(get: { track.duckUnder == nil }, set: { _ in model.duck(track.id, under: nil) }))
+                Menu("闪避于以下轨道") {
+                    Toggle("无", isOn: Binding(get: { track.duckUnder == nil }, set: { _ in model.duck(track.id, under: nil) }))
                     Divider()
                     ForEach(others, id: \.element.id) { item in
                         Toggle("A\(item.offset + 1)", isOn: Binding(get: { track.duckUnder == item.element.id },
@@ -612,17 +612,17 @@ struct TrackHeader: View {
                     }
                     Divider()
                     ForEach([-6.0, -12, -18, -24], id: \.self) { db in
-                        Toggle("Down \(Int(-db)) dB", isOn: Binding(get: { abs(track.duckDB - db) < 0.01 },
+                        Toggle("降低 \(Int(-db)) dB", isOn: Binding(get: { abs(track.duckDB - db) < 0.01 },
                                                                     set: { _ in model.duck(track.id, under: track.duckUnder, amount: db) }))
                     }
                 }
                 Divider()
             }
-            Button("Add Video Track") { model.addTrack(.video) }
-            Button("Add Audio Track") { model.addTrack(.audio) }
+            Button("添加视频轨道") { model.addTrack(.video) }
+            Button("添加音频轨道") { model.addTrack(.audio) }
             if canDelete {
                 Divider()
-                Button("Delete Track") { model.removeTrack(track.id) }
+                Button("删除轨道") { model.removeTrack(track.id) }
             }
         }
     }
@@ -715,7 +715,7 @@ struct LevelMeter: View {
             }
             .frame(maxHeight: .infinity, alignment: .bottom)
         }
-        .help(r.clipped ? "Clipping" : "Level")
+        .help(r.clipped ? "削波过载" : "电平")
     }
 }
 
@@ -774,7 +774,7 @@ struct GainPill: View {
             editing = true
             focused = true
         })
-        .help("Track level — drag, or click to type")
+        .help("轨道音量 — 拖动或点击输入数值")
     }
 
     private func commit() {

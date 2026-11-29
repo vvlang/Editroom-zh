@@ -105,13 +105,13 @@ enum LocalBrain {
         if #available(macOS 26, *) {
             switch SystemLanguageModel.default.availability {
             case .available: return nil
-            case .unavailable(.appleIntelligenceNotEnabled): return "Turn on Apple Intelligence in System Settings to describe what you want."
-            case .unavailable(.modelNotReady): return "Apple Intelligence is still getting ready on this Mac."
-            case .unavailable: return "Describing what you want needs a Mac with Apple Intelligence."
+            case .unavailable(.appleIntelligenceNotEnabled): return "请在“系统设置”中开启 Apple 智能以使用自然语言描述需求。"
+            case .unavailable(.modelNotReady): return "Apple 智能正在此 Mac 上准备就绪。"
+            case .unavailable: return "使用自然语言描述需求需要支持 Apple 智能的 Mac。"
             }
         }
         #endif
-        return "Describing what you want needs macOS 26 or later with Apple Intelligence."
+        return "使用自然语言描述需求需要 macOS 26 或更高版本及 Apple 智能。"
     }
 
     static var available: Bool { unavailableReason == nil }
@@ -413,7 +413,7 @@ enum LocalBrain {
             }
         }
         #endif
-        throw Failure(message: unavailableReason ?? "Apple Intelligence isn't available.")
+        throw Failure(message: unavailableReason ?? "Apple 智能当前不可用。")
     }
 }
 

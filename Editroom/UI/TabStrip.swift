@@ -70,7 +70,7 @@ private struct MoreTabsButton: View {
             menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
         } label: {
             HStack(spacing: 5) {
-                Text("\(hidden.count) more tab\(hidden.count == 1 ? "" : "s")")
+                Text("另外 \(hidden.count) 个标签页")
                     .font(.system(size: 12.5, weight: .medium))
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
@@ -174,8 +174,8 @@ private struct TabItem: View {
         .onHover { hovering = $0 }
         .help(model.openPath ?? model.title)
         .contextMenu {
-            Button("Close Tab", action: close)
-            if let closeOthers { Button("Close Other Tabs", action: closeOthers) }
+            Button("关闭标签页", action: close)
+            if let closeOthers { Button("关闭其他标签页", action: closeOthers) }
         }
         .animation(.easeOut(duration: 0.1), value: hovering)
     }
@@ -202,7 +202,7 @@ private struct TabCloseButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("Close Tab (\(ShortcutStore.shared.combos(.closeTab).first?.display ?? "⌘W"))")
+        .help("关闭标签页 (\(ShortcutStore.shared.combos(.closeTab).first?.display ?? "⌘W"))")
     }
 }
 
@@ -221,6 +221,6 @@ private struct NewTabButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("New Tab (\(ShortcutStore.shared.combos(.newTab).first?.display ?? "⌘T"))")
+        .help("新建标签页 (\(ShortcutStore.shared.combos(.newTab).first?.display ?? "⌘T"))")
     }
 }

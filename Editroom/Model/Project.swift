@@ -48,7 +48,7 @@ enum ClipKind: String, Codable {
 }
 
 struct TextStyle: Codable, Hashable {
-    var string = "Text"
+    var string = "文字"
     /// Font family; empty means the system font. New titles start in Helvetica (older ones keep what they had).
     var fontName = "Helvetica"
     var bold = true
@@ -88,10 +88,10 @@ enum FadeCurve: String, Codable, CaseIterable {
 
     var label: String {
         switch self {
-        case .linear: return "Linear"
-        case .easeIn: return "Exponential"
-        case .easeOut: return "Logarithmic"
-        case .smooth: return "S-Curve"
+        case .linear: return "线性"
+        case .easeIn: return "指数"
+        case .easeOut: return "对数"
+        case .smooth: return "S 曲线"
         }
     }
 
@@ -237,9 +237,9 @@ enum TransitionKind: String, Codable, CaseIterable {
 
     var label: String {
         switch self {
-        case .dissolve: return "Dissolve"
-        case .dipToBlack: return "Dip to Black"
-        case .wipe: return "Wipe"
+        case .dissolve: return "叠化"
+        case .dipToBlack: return "淡至黑色"
+        case .wipe: return "划像"
         }
     }
 }
@@ -305,7 +305,17 @@ struct ClipMask: Codable, Hashable {
 struct HueSaturation: Codable, Hashable {
     enum Range: String, Codable, CaseIterable, CodingKeyRepresentable {
         case master, reds, yellows, greens, cyans, blues, magentas
-        var label: String { rawValue.capitalized }
+        var label: String {
+            switch self {
+            case .master: "全图"
+            case .reds: "红色"
+            case .yellows: "黄色"
+            case .greens: "绿色"
+            case .cyans: "青色"
+            case .blues: "蓝色"
+            case .magentas: "洋红"
+            }
+        }
         /// The middle of the range on the colour wheel, in degrees (nil for Master: every colour).
         var hue: Double? {
             switch self {
@@ -542,9 +552,9 @@ extension Project {
         switch clip.kind {
         case .text:
             let s = clip.text.string.replacingOccurrences(of: "\n", with: " ")
-            return s.isEmpty ? "Text" : s
-        case .solid: return "Solid"
-        default: return asset(clip.assetID)?.name ?? "Missing"
+            return s.isEmpty ? "文字" : s
+        case .solid: return "纯色"
+        default: return asset(clip.assetID)?.name ?? "丢失"
         }
     }
 

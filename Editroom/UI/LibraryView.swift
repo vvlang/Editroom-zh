@@ -83,7 +83,7 @@ struct LibraryView: View {
                 if let folder {
                     MediaTitle(model: model, tree: tree, folder: folder)
                 } else {
-                    Text("MEDIA")
+                    Text("媒体")
                         .font(Theme.label())
                         .kerning(1.6)
                         .foregroundStyle(Theme.textDim)
@@ -92,9 +92,9 @@ struct LibraryView: View {
                     ProgressView().controlSize(.small).scaleEffect(0.6).frame(width: 14, height: 14)
                 }
                 Spacer()
-                AddButton(model: model, symbol: "textformat", payload: .text, help: "Text: click to add at the playhead, or drag to the timeline")
-                AddButton(model: model, symbol: "solid", payload: .solid, help: "Solid: click to add at the playhead, or drag to the timeline")
-                IconButton(symbol: "square.and.arrow.down", size: 26, help: "Import Media (⌘I)") { model.showImportPanel() }
+                AddButton(model: model, symbol: "textformat", payload: .text, help: "文字：点击添加到播放头处，或拖到时间线上")
+                AddButton(model: model, symbol: "solid", payload: .solid, help: "纯色：点击添加到播放头处，或拖到时间线上")
+                IconButton(symbol: "square.and.arrow.down", size: 26, help: "导入媒体 (⌘I)") { model.showImportPanel() }
             }
             .padding(.leading, 16)
             .padding(.trailing, 12)
@@ -108,7 +108,7 @@ struct LibraryView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if model.project.assets.isEmpty && folders.isEmpty && model.incomingFiles.isEmpty {
                         SearchField(text: $search)
-                        Text("Imported media\nappears here")
+                        Text("导入的媒体\n将显示在这里")
                             .font(.system(size: 11.5))
                             .foregroundStyle(Theme.textFaint)
                             .multilineTextAlignment(.center)
@@ -118,7 +118,7 @@ struct LibraryView: View {
                         if let missingRoot {
                             MissingFolder(model: model, folder: missingRoot)
                         }
-                        SearchField(text: $search, prompt: folder == nil ? "Search" : "Search folder")
+                        SearchField(text: $search, prompt: folder == nil ? "搜索" : "搜索文件夹")
                         let order = folders.map(MediaPick.folder) + shown.map { MediaPick.asset($0.id) }
                             + (folder == nil && !searching ? model.incomingFiles.map(MediaPick.incoming) : [])
                         let pickedCount = model.mediaSelection.count + model.folderSelection.count + model.incomingSelection.count
@@ -172,7 +172,7 @@ struct LibraryView: View {
                             }
                         }
                         if shown.isEmpty && folders.isEmpty && (model.incomingFiles.isEmpty || searching) {
-                            Text(search.contains("\"") || search.contains("“") ? "Nothing says \(search)" : "No media matches “\(search)”")
+                            Text(search.contains("\"") || search.contains("“") ? "没有包含 \(search) 的语音内容" : "没有匹配“\(search)”的媒体")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(Theme.textFaint)
                                 .frame(maxWidth: .infinity)
@@ -222,7 +222,7 @@ struct LibraryView: View {
                         .frame(height: 150)
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.down.to.line").font(.system(size: 11, weight: .semibold))
-                        Text("Add to Media").font(.system(size: 12, weight: .semibold))
+                        Text("添加到媒体库").font(.system(size: 12, weight: .semibold))
                     }
                     .foregroundStyle(Color(hex: 0xF2F2F0))
                     .padding(.bottom, 22)
@@ -241,12 +241,12 @@ struct LibraryView: View {
 extension LibraryView {
     /// The Media panel's own menu: add a text or solid at the playhead, import, and List or Thumbnails.
     @ViewBuilder var panelMenu: some View {
-        Button("Add Text") { model.addAtPlayhead(.text) }
-        Button("Add Solid") { model.addAtPlayhead(.solid) }
-        Button("Import Media…") { model.showImportPanel() }
+        Button("添加文字") { model.addAtPlayhead(.text) }
+        Button("添加纯色") { model.addAtPlayhead(.solid) }
+        Button("导入媒体…") { model.showImportPanel() }
             .keyboardShortcut("i", modifiers: .command)
         Divider()
-        Picker("View as", selection: $layout) {
+        Picker("显示方式", selection: $layout) {
             ForEach(MediaLayout.allCases) { Text($0.name).tag($0) }
         }
         .pickerStyle(.inline)
@@ -255,7 +255,7 @@ extension LibraryView {
 
 private struct SearchField: View {
     @Binding var text: String
-    var prompt = "Search"
+    var prompt = "搜索"
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -265,7 +265,7 @@ private struct SearchField: View {
             Image(systemName: saying ? "text.bubble" : "magnifyingglass")
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(saying ? Theme.text : Theme.textFaint)
-                .help(saying ? "Searching what's said in your clips" : "")
+                .help(saying ? "正在搜索片段中的语音内容" : "")
             TextField(prompt, text: $text)
                 .textFieldStyle(.plain)
                 .font(.system(size: 11.5))
@@ -422,28 +422,28 @@ private struct AssetActions: ViewModifier {
             }
             .contextMenu {
                 if offline {
-                    Button("Locate…") { model.locate(asset.id) }
+                    Button("定位…") { model.locate(asset.id) }
                     Divider()
                 }
-                Button("Add to Timeline") { model.addAtPlayhead(.asset(asset.id)) }
+                Button("添加到时间线") { model.addAtPlayhead(.asset(asset.id)) }
                 if asset.kind == .video {
-                    Button("Match Sequence to Clip") { model.matchSequence(to: asset) }
+                    Button("使序列匹配片段") { model.matchSequence(to: asset) }
                         .disabled(matchesSequence)
                 }
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: asset.path)]) }
+                Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: asset.path)]) }
                 if !offline {
                     // Normally automatic (when Editroom comes back to the front); this is for being sure.
                     let ids = picked && pickedCount > 1 ? model.mediaSelection : [asset.id]
-                    Button(ids.count > 1 ? "Reload \(ids.count) Items from Disk" : "Reload from Disk") {
+                    Button(ids.count > 1 ? "从磁盘重新载入 \(ids.count) 项" : "从磁盘重新载入") {
                         Task { await model.reloadMedia(ids) }
                     }
                 }
                 Divider()
                 // The picked items when this is one of them; otherwise just this one.
                 if picked, pickedCount > 1 {
-                    Button("Delete \(pickedCount) Items") { model.deleteSelected() }
+                    Button("删除 \(pickedCount) 项") { model.deleteSelected() }
                 } else {
-                    Button("Delete") { model.removeAssets([asset.id]) }
+                    Button("删除") { model.removeAssets([asset.id]) }
                 }
             }
     }
@@ -473,8 +473,8 @@ private struct AssetRow: View {
     private var detail: String {
         switch asset.kind {
         case .video: Timecode.short(asset.duration)
-        case .audio: Timecode.short(asset.duration) + "  ·  Audio"
-        case .image: "Photo"
+        case .audio: Timecode.short(asset.duration) + "  ·  音频"
+        case .image: "照片"
         }
     }
 
@@ -484,7 +484,7 @@ private struct AssetRow: View {
         if asset.kind != .image { parts.append(Timecode.short(asset.duration)) }
         if asset.width > 0 { parts.append("\(asset.width)×\(asset.height)") }
         if asset.kind == .video, asset.fps > 0 { parts.append(String(format: "%g fps", (asset.fps * 100).rounded() / 100)) }
-        if asset.kind == .audio { parts.append("Audio") }
+        if asset.kind == .audio { parts.append("音频") }
         return parts.joined(separator: " · ")
     }
 
@@ -527,7 +527,7 @@ enum MediaLayout: String, CaseIterable, Identifiable {
     case thumbnails, list
     static let key = "mediaLayout"
     var id: String { rawValue }
-    var name: String { self == .list ? "List" : "Thumbnails" }
+    var name: String { self == .list ? "列表" : "缩略图" }
 }
 
 /// A Media item as a larger picture, its name underneath: the Thumbnails layout.
@@ -628,24 +628,24 @@ private struct FolderActions: ViewModifier {
             .onTapGesture(count: 2) { open() }
             .contextMenu {
                 if missing, let root {
-                    Button("Locate…") { model.locateFolder(root.id) }
+                    Button("定位…") { model.locateFolder(root.id) }
                     Divider()
                 }
-                Button("Open") { open() }
+                Button("打开") { open() }
                 if !missing {
-                    Button("Reload Folder from Disk") { Task { await model.reloadFolder(folder) } }
-                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
+                    Button("从磁盘重新载入文件夹") { Task { await model.reloadFolder(folder) } }
+                    Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
                 }
                 Divider()
                 // The picked folders and items when this is one of them; otherwise just this folder.
                 if picked, pickedCount > 1 {
-                    Button("Delete \(pickedCount) Items") { model.deleteSelected() }
+                    Button("删除 \(pickedCount) 项") { model.deleteSelected() }
                 } else {
-                    Button("Delete Folder") { model.removeFolder(folder) }
+                    Button("删除文件夹") { model.removeFolder(folder) }
                 }
             }
-            .help(missing ? "\(tree.name(folder)) can't be found. Right-click to locate it."
-                  : "\(tree.name(folder)) · \(tree.count(under: folder)) item\(tree.count(under: folder) == 1 ? "" : "s"). Double-click to open; it follows the folder on your Mac.")
+            .help(missing ? "找不到“\(tree.name(folder))”。右键点击以重新定位。"
+                  : "\(tree.name(folder)) · \(tree.count(under: folder)) 项。双击打开，与 Mac 上的文件夹同步。")
     }
 
     private func open() {
@@ -743,7 +743,7 @@ private struct FolderRow: View {
                     .foregroundStyle(hovering || picked ? Theme.text : Theme.textDim)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text(missing ? "Missing" : "\(n) item\(n == 1 ? "" : "s")")
+                Text(missing ? "丢失" : "\(n) 项")
                     .font(Theme.mono(10))
                     .foregroundStyle(Theme.textFaint)
             }
@@ -787,7 +787,7 @@ private struct MediaTitle: View {
             .padding(.leading, -6)
             .onHover { hoveringBack = $0 }
             .animation(.easeOut(duration: 0.12), value: hoveringBack)
-            .help(up.map { "Back to \(tree.name($0))" } ?? "Back to Media")
+            .help(up.map { "返回 \(tree.name($0))" } ?? "返回媒体库")
             Text(tree.name(folder).uppercased())
                 .font(Theme.label())
                 .kerning(1.6)
@@ -807,12 +807,12 @@ private struct MissingFolder: View {
     var body: some View {
         HStack(spacing: 7) {
             Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10.5)).foregroundStyle(.yellow)
-            Text("“\(folder.name)” can't be found")
+            Text("找不到“\(folder.name)”")
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
             Spacer(minLength: 0)
-            Button("Locate…") { model.locateFolder(folder.id) }
+            Button("定位…") { model.locateFolder(folder.id) }
                 .buttonStyle(.plain)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Theme.onText)
@@ -864,7 +864,7 @@ private struct IncomingTile: View {
                 ProgressView().controlSize(.small).scaleEffect(0.7)
             }
             .aspectRatio(16 / 9, contentMode: .fit)
-            Text("Importing…")
+            Text("正在导入…")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Theme.textFaint)
                 .lineLimit(1)
@@ -873,7 +873,7 @@ private struct IncomingTile: View {
         .padding(3)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(picked ? Theme.ink.opacity(0.12) : .clear))
         .contentShape(Rectangle())
-        .help("Being written by the app it came from (Photos may be fetching it from iCloud). Delete cancels it.")
+        .help("来源应用正在写入文件（“照片”可能正在从 iCloud 下载）。按删除键可取消。")
     }
 }
 
@@ -890,7 +890,7 @@ private struct IncomingRow: View {
                 ProgressView().controlSize(.small).scaleEffect(0.6)
             }
             .frame(width: thumbWidth, height: (thumbWidth * 9 / 16).rounded())
-            Text("Importing…")
+            Text("正在导入…")
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(Theme.textFaint)
             Spacer(minLength: 0)
@@ -899,7 +899,7 @@ private struct IncomingRow: View {
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(picked ? Theme.ink.opacity(0.12) : .clear))
         .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Theme.ink.opacity(picked ? 0.18 : 0), lineWidth: 1))
         .contentShape(Rectangle())
-        .help("Being written by the app it came from (Photos may be fetching it from iCloud). Delete cancels it.")
+        .help("来源应用正在写入文件（“照片”可能正在从 iCloud 下载）。按删除键可取消。")
     }
 }
 
@@ -911,7 +911,7 @@ private struct IncomingActions: ViewModifier {
     func body(content: Content) -> some View {
         content.contextMenu {
             let ids = model.incomingSelection.contains(id) ? model.incomingSelection : [id]
-            Button(ids.count > 1 ? "Cancel \(ids.count) Imports" : "Cancel Import") { model.cancelIncoming(ids) }
+            Button(ids.count > 1 ? "取消 \(ids.count) 项导入" : "取消导入") { model.cancelIncoming(ids) }
         }
     }
 }

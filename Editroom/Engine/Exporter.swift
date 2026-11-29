@@ -4,8 +4,8 @@ import AppKit
 import VideoToolbox
 
 struct ExportSettings: Equatable {
-    enum Format: String, CaseIterable { case mp4 = "Video", wav = "Audio" }
-    enum Quality: String, CaseIterable { case high = "High", web = "Web" }
+    enum Format: String, CaseIterable { case mp4 = "视频", wav = "音频" }
+    enum Quality: String, CaseIterable { case high = "高质量", web = "网页" }
     enum Codec: String, CaseIterable { case h264 = "H.264", hevc = "HEVC" }
 
     var format = Format.mp4
@@ -34,10 +34,10 @@ struct ExportSettings: Equatable {
 
         var label: String {
             switch self {
-            case .original: return "Sequence shape"
-            case .vertical: return "Vertical 9:16"
-            case .square: return "Square 1:1"
-            case .portrait: return "Portrait 4:5"
+            case .original: return "序列比例"
+            case .vertical: return "竖屏 9:16"
+            case .square: return "方形 1:1"
+            case .portrait: return "人像 4:5"
             }
         }
 
@@ -156,11 +156,11 @@ final class Exporter: ObservableObject {
                                                    reframe: settings.crops(project) ? settings.reframe : nil,
                                                    // Video drawn bigger than its pixels (a 1080p sequence at 4K) is upscaled, not stretched.
                                                    upscale: true) else {
-            state = .failed("The timeline is empty.")
+            state = .failed("时间线为空。")
             return
         }
         if wav && !built.hasAudio {
-            state = .failed("There's no audio on the timeline.")
+            state = .failed("时间线上没有音频。")
             return
         }
         do {
@@ -326,7 +326,7 @@ final class ExportJob {
                                     hdr ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA])
             output.videoComposition = built.videoComposition
             output.alwaysCopiesSampleData = false
-            guard reader.canAdd(output) else { throw NSError(domain: "Editroom", code: 2, userInfo: [NSLocalizedDescriptionKey: "Couldn't set up video rendering."]) }
+            guard reader.canAdd(output) else { throw NSError(domain: "Editroom", code: 2, userInfo: [NSLocalizedDescriptionKey: "无法初始化视频渲染。"]) }
             reader.add(output)
 
             var compression: [String: Any] = [
@@ -355,7 +355,7 @@ final class ExportJob {
                 ],
             ])
             input.expectsMediaDataInRealTime = false
-            guard writer.canAdd(input) else { throw NSError(domain: "Editroom", code: 3, userInfo: [NSLocalizedDescriptionKey: "This resolution isn't supported by the encoder."]) }
+            guard writer.canAdd(input) else { throw NSError(domain: "Editroom", code: 3, userInfo: [NSLocalizedDescriptionKey: "编码器不支持此分辨率。"]) }
             writer.add(input)
             pairs.append((output, input))
         }
@@ -394,7 +394,7 @@ final class ExportJob {
                 }
             }
         }
-        guard !pairs.isEmpty else { throw NSError(domain: "Editroom", code: 4, userInfo: [NSLocalizedDescriptionKey: "Nothing to export."]) }
+        guard !pairs.isEmpty else { throw NSError(domain: "Editroom", code: 4, userInfo: [NSLocalizedDescriptionKey: "没有可导出的内容。"]) }
     }
 
     func run(progress: @escaping (Double) -> Void, completion: @escaping (Error?) -> Void) {

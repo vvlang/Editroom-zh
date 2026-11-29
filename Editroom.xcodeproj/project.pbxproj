@@ -110,9 +110,10 @@
 				};
 			};
 			buildConfigurationList = CA000000000000000000000B /* Build configuration list for PBXProject "Editroom" */;
-			developmentRegion = en;
+			developmentRegion = "zh-Hans";
 			hasScannedForEncodings = 0;
 			knownRegions = (
+				"zh-Hans",
 				en,
 				Base,
 			);

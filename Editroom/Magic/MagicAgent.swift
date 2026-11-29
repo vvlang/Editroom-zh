@@ -20,7 +20,7 @@ final class MagicAgent: ObservableObject {
         case claude, chatgpt, local
         var id: String { rawValue }
         var kind: Kind? { self == .claude ? .claude : self == .chatgpt ? .chatgpt : nil }
-        var name: String { kind?.name ?? "Local" }
+        var name: String { kind?.name ?? "本地" }
     }
 
     /// What an AI said when it finished, shown under the Magic button.
@@ -107,15 +107,19 @@ final class MagicAgent: ObservableObject {
 
     static func effortName(_ e: String) -> String {
         switch e {
-        case "xhigh": "Extra high"
+        case "low": "低"
+        case "medium": "中"
+        case "high": "高"
+        case "xhigh": "超高"
+        case "max": "最高"
         default: e.prefix(1).uppercased() + e.dropFirst()
         }
     }
 
     static func effortBlurb(_ e: String) -> String {
         switch e {
-        case "low": "Quickest"
-        case "max": "Slowest"
+        case "low": "最快"
+        case "max": "最慢"
         default: ""
         }
     }
@@ -126,8 +130,8 @@ final class MagicAgent: ObservableObject {
         case .claude:
             let efforts = ["low", "medium", "high", "xhigh", "max"]
             return [
-                ("claude-opus-5-5", "Opus 5.5", "Best edits"), ("claude-sonnet-5-5", "Sonnet 5.5", "Fast"),
-                ("claude-haiku-5-5", "Haiku 5.5", "Fastest"), ("claude-fable-5-2", "Fable 5.2", "Most capable"),
+                ("claude-opus-5-5", "Opus 5.5", "最佳剪辑"), ("claude-sonnet-5-5", "Sonnet 5.5", "快速"),
+                ("claude-haiku-5-5", "Haiku 5.5", "极速"), ("claude-fable-5-2", "Fable 5.2", "最强能力"),
             ].map { ModelOption(id: $0.0, name: $0.1, blurb: $0.2, efforts: efforts) }
         case .chatgpt:
             // Just these, in this order. Names and efforts come from Codex's own list when it has them.
@@ -167,7 +171,7 @@ final class MagicAgent: ObservableObject {
 
     func modelName(for kind: Kind) -> String {
         let id = model(for: kind)
-        return models(for: kind).first { $0.id == id }?.name ?? (id.isEmpty ? "Default" : id)
+        return models(for: kind).first { $0.id == id }?.name ?? (id.isEmpty ? "默认" : id)
     }
 
     func setModel(_ id: String, effort: String, for kind: Kind) {
@@ -406,13 +410,13 @@ final class MagicAgent: ObservableObject {
         running = true
         agent = kind
         note = nil
-        status = "\(kind.name) is starting"
+        status = "\(kind.name) 正在启动"
         started = Date()
         runDetail = modelLabel(for: kind)
         log("MAGIC AI \(kind.rawValue) request \"\(request)\"")
         Task {
             guard await serverReady() else {
-                alert("Couldn't start Magic", "Editroom couldn't open its connection for \(kind.name).")
+                alert("无法启动魔法剪辑", "Editroom 无法为 \(kind.name) 打开本地连接。")
                 return done()
             }
             guard await signIn(kind, cli) else { return done() }
@@ -420,7 +424,7 @@ final class MagicAgent: ObservableObject {
             let d = MCPDraft.open(model.project, model: model)
             d.playhead = pointers.playhead
             draft = d
-            status = "\(kind.name) is thinking"
+            status = "\(kind.name) 正在思考"
             // The thinking show, driven by its tool calls (see MCPHandler).
             MagicThinking.begin(model: model, name: kind.name, color: MCPTools.color(for: kind == .claude ? "Claude" : "ChatGPT"))
             launch(kind, cli, url: "\(endpoint)?draft=\(d.token)", brief: Self.brief(request: request, project: model.project, pointers: pointers))
@@ -461,18 +465,18 @@ final class MagicAgent: ObservableObject {
     private func signIn(_ kind: Kind, _ cli: URL) async -> Bool {
         if await signedIn(kind, cli) { return true }
         let ask = EditroomAlert()
-        ask.messageText = "Sign in to \(kind.name)"
+        ask.messageText = "登录 \(kind.name)"
         ask.informativeText = kind == .claude
-            ? "Magic uses Claude through Claude Code on this Mac, with your Claude plan. It needs signing in once, in your browser."
-            : "Magic uses ChatGPT through Codex, which comes with the ChatGPT app, with your ChatGPT plan. It needs signing in once, in your browser."
-        ask.addButton(withTitle: "Sign In")
-        ask.addButton(withTitle: "Cancel")
+            ? "魔法剪辑通过本机的 Claude Code 使用你的 Claude 订阅。需要在浏览器中登录一次。"
+            : "魔法剪辑通过 ChatGPT 应用自带的 Codex 使用你的 ChatGPT 订阅。需要在浏览器中登录一次。"
+        ask.addButton(withTitle: "登录")
+        ask.addButton(withTitle: "取消")
         guard ask.runModal() == .alertFirstButtonReturn else { return false }
-        status = "Signing in to \(kind.name)"
+        status = "正在登录 \(kind.name)"
         let out = await run(cli, kind == .claude ? ["auth", "login", "--claudeai"] : ["login"])
         guard !stopped else { return false }
         if await signedIn(kind, cli) { return true }
-        alert("\(kind.name) isn't signed in", out.isEmpty ? "Signing in didn't finish." : String(out.prefix(600)))
+        alert("\(kind.name) 尚未登录", out.isEmpty ? "登录未完成。" : String(out.prefix(600)))
         return false
     }
 
@@ -587,7 +591,7 @@ final class MagicAgent: ObservableObject {
         do {
             try p.run()
         } catch {
-            alert("Couldn't start \(kind.name)", error.localizedDescription)
+            alert("无法启动 \(kind.name)", error.localizedDescription)
             return done()
         }
         input.fileHandleForWriting.write(Data(brief.utf8))
@@ -647,25 +651,25 @@ final class MagicAgent: ObservableObject {
     private func toolCalled(_ tool: String) {
         guard let kind = agent else { return }
         log("MAGIC AI tool \(tool)")
-        status = "\(kind.name) is " + Self.doing(tool)
+        status = "\(kind.name) 正在" + Self.doing(tool)
     }
 
     private static func doing(_ tool: String) -> String {
         switch tool {
-        case "list_media", "get_project", "list_looks": "reading"
-        case "look_at_media": "watching"
-        case "note_media": "noting"
-        case "analyze_media": "studying"
-        case "get_transcript": "listening"
-        case "add_clip", "trim_clip", "move_clip", "split_clip", "delete_clips", "set_sequence", "add_track": "cutting"
-        case "set_grade": "grading"
-        case "add_title", "set_title_style": "titling"
-        case "search_media": "searching"
-        case "set_marker", "delete_markers", "set_in_out": "marking"
-        case "set_transform", "freeze_frame", "reverse_clip", "detach_audio", "duplicate_clip", "add_solid", "set_solid_color", "set_track": "editing"
-        case "set_audio", "set_transition": "finishing"
-        case "get_frame", "playback", "history": "checking"
-        default: "thinking"
+        case "list_media", "get_project", "list_looks": "读取"
+        case "look_at_media": "查看画面"
+        case "note_media": "记录素材"
+        case "analyze_media": "分析素材"
+        case "get_transcript": "听取对白"
+        case "add_clip", "trim_clip", "move_clip", "split_clip", "delete_clips", "set_sequence", "add_track": "剪辑"
+        case "set_grade": "调色"
+        case "add_title", "set_title_style": "添加文字"
+        case "search_media": "搜索素材"
+        case "set_marker", "delete_markers", "set_in_out": "添加标记"
+        case "set_transform", "freeze_frame", "reverse_clip", "detach_audio", "duplicate_clip", "add_solid", "set_solid_color", "set_track": "编辑"
+        case "set_audio", "set_transition": "精修"
+        case "get_frame", "playback", "history": "检查"
+        default: "思考"
         }
     }
 
@@ -683,11 +687,11 @@ final class MagicAgent: ObservableObject {
         if edits.isEmpty { MagicThinking.current?.end() }
         if let failure, edits.isEmpty {
             log("MAGIC AI failure: \(failure) \(stderr.suffix(400))")
-            return alert("\(kind.name) couldn't make the edit", String(failure.prefix(600)))
+            return alert("\(kind.name) 无法完成剪辑", String(failure.prefix(600)))
         }
         if edits.isEmpty, code != 0 {
             log("MAGIC AI failure: exit \(code) \(stderr.suffix(400))")
-            return alert("\(kind.name) couldn't make the edit", String((stderr.isEmpty ? "It stopped (code \(code))." : stderr).suffix(600)))
+            return alert("\(kind.name) 无法完成剪辑", String((stderr.isEmpty ? "已停止（退出码 \(code)）。" : stderr).suffix(600)))
         }
         let said = lastMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         // Played now, even from another app: it doesn't wait to be watched (the Dock icon bounces to say so).
@@ -699,7 +703,7 @@ final class MagicAgent: ObservableObject {
     private func reveal(_ kind: Kind, _ edits: [MagicEdit], _ said: String) {
         guard !stopped else { return }
         guard let model, !edits.isEmpty else {
-            note = Note(agent: kind, text: said.isEmpty ? "\(kind.name) didn't change anything." : said, changed: false, detail: noteDetail)
+            note = Note(agent: kind, text: said.isEmpty ? "\(kind.name) 未做任何更改。" : said, changed: false, detail: noteDetail)
             return
         }
         // Played onto the timeline as it is now (in case it changed while the AI was thinking).

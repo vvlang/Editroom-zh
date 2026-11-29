@@ -32,10 +32,10 @@ struct ExportProgressPill: View {
                     .foregroundStyle(Theme.text)
             } else if queue.items.contains(where: { if case .failed = $0.status { return true }; return false }) {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color(hex: 0xFF7A6B))
-                Text("Export failed").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.text)
+                Text("导出失败").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.text)
             } else if queue.items.contains(where: { $0.status == .done }) {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(Color(hex: 0x3DDC97))
-                Text("Exported").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.text)
+                Text("已导出").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.text)
             }
             if queue.waiting > 0 {
                 Text("+\(queue.waiting)").font(Theme.mono(10)).foregroundStyle(Theme.textDim)
@@ -45,13 +45,13 @@ struct ExportProgressPill: View {
         .frame(height: 28)
         .background(Capsule().fill(hovering ? Theme.hover : Theme.field))
         .contentShape(Capsule())
-        .help("Exports")
+        .help("导出任务")
     }
 
     private func status(_ item: ExportQueue.Item) -> String {
         let pct = "\(Int(queue.progress * 100))%"
         guard let left = queue.timeLeft else { return pct }
-        return pct + "  ·  " + Timecode.short(left) + " left"
+        return pct + "  ·  剩余 " + Timecode.short(left)
     }
 }
 
@@ -72,9 +72,9 @@ private struct ExportList: View {
                     Spacer(minLength: 8)
                     switch item.status {
                     case .running, .waiting:
-                        IconButton(symbol: "xmark", size: 22, help: "Cancel") { queue.cancel(item.id) }
+                        IconButton(symbol: "xmark", size: 22, help: "取消") { queue.cancel(item.id) }
                     case .done:
-                        IconButton(symbol: "magnifyingglass", size: 22, help: "Show in Finder") {
+                        IconButton(symbol: "magnifyingglass", size: 22, help: "在访达中显示") {
                             NSWorkspace.shared.activateFileViewerSelecting([item.url])
                         }
                     default:
@@ -86,7 +86,7 @@ private struct ExportList: View {
                 Hairline()
             }
             if queue.items.contains(where: { $0.status != .running && $0.status != .waiting }) {
-                Button("Clear Finished") { queue.clearFinished() }
+                Button("清除已完成") { queue.clearFinished() }
                     .buttonStyle(.plain)
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(Theme.textDim)
@@ -112,10 +112,10 @@ private struct ExportList: View {
         let kind = s.format == .wav ? "WAV" : "\(s.codec.rawValue) · \(Int(s.renderSize(for: item.project).height))p"
         switch item.status {
         case .running: return kind + " · \(Int(queue.progress * 100))%"
-        case .waiting: return kind + " · waiting"
-        case .done: return kind + " · done"
+        case .waiting: return kind + " · 等待中"
+        case .done: return kind + " · 已完成"
         case .failed(let m): return m
-        case .cancelled: return kind + " · cancelled"
+        case .cancelled: return kind + " · 已取消"
         }
     }
 }

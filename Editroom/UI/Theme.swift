@@ -31,7 +31,15 @@ extension RGBA {
 enum AppTheme: String, CaseIterable, Identifiable {
     case auto, dark, grey, amber, light
     var id: Self { self }
-    var name: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
+    var name: String {
+        switch self {
+        case .auto: "自动"
+        case .dark: "深色"
+        case .grey: "炭灰"
+        case .amber: "琥珀"
+        case .light: "浅色"
+        }
+    }
     var isLight: Bool { resolved == .light }
 
     /// The theme it draws with: Auto becomes Light or Dark.
@@ -258,7 +266,7 @@ final class ThemeStore: ObservableObject {
     /// The windows' own colours, and light or dark for what macOS draws.
     func apply() {
         NSApp.appearance = NSAppearance(named: resolved.isLight ? .aqua : .darkAqua)
-        for window in NSApp.windows where window.canBecomeMain || window.title == "Settings" {
+        for window in NSApp.windows where window.canBecomeMain || window.title == "Settings" || window.title == "设置" {
             window.backgroundColor = Theme.NS.panel
         }
         TimelineCanvas.current?.needsDisplay = true

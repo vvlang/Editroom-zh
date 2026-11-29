@@ -1,0 +1,136 @@
+name: Build and Release DMG
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "可选发布标签（留空则自动使用 v<版本号>-zh）"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-dmg:
+    name: Build macOS Release DMG
+    runs-on: xcode-27
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check environment
+        run: |
+          xcodebuild -version
+          chmod +x Vendor/ffmpeg/ffmpeg
+
+      - name: Read version metadata
+        id: meta
+        run: |
+          settings=$(xcodebuild -project Editroom.xcodeproj -scheme Editroom -configuration Release -showBuildSettings 2>/dev/null)
+          VERSION=$(echo "$settings" | awk -F' = ' '/ MARKETING_VERSION = /{print $2; exit}')
+          BUILD=$(echo "$settings" | awk -F' = ' '/ CURRENT_PROJECT_VERSION = /{print $2; exit}')
+
+          if [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v${VERSION}-zh"
+          fi
+
+          DMG_NAME="Editroom-${VERSION}-zh.dmg"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "dmg_name=${DMG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Building Editroom ${VERSION} (${BUILD}) -> ${TAG} / ${DMG_NAME}"
+
+      - name: Build Release app
+        run: |
+          xcodebuild build \
+            -project Editroom.xcodeproj \
+            -scheme Editroom \
+            -configuration Release \
+            -destination "generic/platform=macOS" \
+            -derivedDataPath "${RUNNER_TEMP}/DerivedData" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="-" \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Ad-hoc sign app bundle
+        run: |
+          APP_PATH="${RUNNER_TEMP}/DerivedData/Build/Products/Release/Editroom.app"
+          test -d "$APP_PATH"
+          chmod +x "$APP_PATH/Contents/MacOS/ffmpeg"
+          codesign --force --sign - "$APP_PATH/Contents/MacOS/ffmpeg"
+          codesign --force --deep --sign - "$APP_PATH"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+
+      - name: Package DMG
+        run: |
+          APP_PATH="${RUNNER_TEMP}/DerivedData/Build/Products/Release/Editroom.app"
+          STAGE="${RUNNER_TEMP}/dmg-stage"
+          DMG_NAME="${{ steps.meta.outputs.dmg_name }}"
+
+          rm -rf "$STAGE" dist
+          mkdir -p "$STAGE" dist
+          cp -R "$APP_PATH" "$STAGE/"
+          ln -s /Applications "$STAGE/Applications"
+
+          hdiutil create \
+            -volname "Editroom" \
+            -srcfolder "$STAGE" \
+            -ov \
+            -format UDZO \
+            -imagekey zlib-level=9 \
+            "dist/${DMG_NAME}"
+
+          (cd dist && shasum -a 256 "${DMG_NAME}" > SHA256SUMS.txt)
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Editroom-${{ steps.meta.outputs.version }}-zh-dmg
+          path: |
+            dist/${{ steps.meta.outputs.dmg_name }}
+            dist/SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Editroom ${{ steps.meta.outputs.version }} 中文汉化版
+          make_latest: true
+          files: |
+            dist/${{ steps.meta.outputs.dmg_name }}
+            dist/SHA256SUMS.txt
+          body: |
+            ## Editroom ${{ steps.meta.outputs.version }} (Build ${{ steps.meta.outputs.build }}) 简体中文汉化版
+
+            由 GitHub Actions 自动编译打包生成的 macOS（Apple Silicon）Release 版本 DMG。
+
+            ### 安装方法
+            1. 下载下方附件中的 `${{ steps.meta.outputs.dmg_name }}`
+            2. 双击打开 DMG，将 **Editroom** 拖入 **Applications（应用程序）** 文件夹
+            3. 由于社区自动构建版本未进行 Apple 开发者公证，首次打开若提示“已损坏”或“无法验证开发者”，请在终端执行以下命令后重新打开：
+               ```bash
+               xattr -cr /Applications/Editroom.app
+               ```
+
+            ### 系统要求
+            - Apple 芯片 Mac（arm64）
+            - macOS 14 或更高版本（本地 Apple 智能魔法剪辑与语音字幕需 macOS 26 或更高版本）

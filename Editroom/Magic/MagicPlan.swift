@@ -6,9 +6,9 @@ enum MagicGradeKey: CaseIterable {
 
     var label: String {
         switch self {
-        case .exposure: return "Exposure"
-        case .contrast: return "Contrast"
-        case .saturation: return "Saturation"
+        case .exposure: return "曝光"
+        case .contrast: return "对比度"
+        case .saturation: return "饱和度"
         }
     }
 
@@ -66,22 +66,22 @@ enum MagicEdit {
         switch self {
         case .place(let clips, _):
             switch clips.first?.kind {
-            case .audio: return "Music"
-            case .text: return "Title"
-            default: return "Place"
+            case .audio: return "音乐"
+            case .text: return "文字"
+            default: return "放置"
             }
-        case .trimHead, .trimTail: return "Trim"
-        case .move: return "Move"
-        case .blade: return "✂ Cut"
-        case .remove: return "Delete"
+        case .trimHead, .trimTail: return "修剪"
+        case .move: return "移动"
+        case .blade: return "✂ 切割"
+        case .remove: return "删除"
         case .change(_, let label, _): return label
         case .type(_, let text):
             let n = Int((Double(text.count) * min(1, max(0, p))).rounded(.down))
             return String(text.prefix(n)) + (n < text.count ? "|" : "")
         case .gain(_, _, let to): return String(format: "%.0f dB", to).replacingOccurrences(of: "-", with: "−")
-        case .fadeIn: return "Fade in"
-        case .fadeOut: return "Fade out"
-        case .look(_, let name): return name
+        case .fadeIn: return "淡入"
+        case .fadeOut: return "淡出"
+        case .look(_, let name): return BuiltInLook.displayName(for: name)
         case .grade(_, let key, _): return key.label
         case .transition(_, let t): return t.kind.label
         }

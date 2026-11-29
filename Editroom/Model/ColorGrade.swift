@@ -41,6 +41,12 @@ struct ColorGrade: Codable, Hashable {
         if BuiltInLook.named(look) != nil { return look }
         return URL(fileURLWithPath: look).deletingPathExtension().lastPathComponent
     }
+
+    var localizedLookLabel: String {
+        guard let look else { return "无" }
+        if BuiltInLook.named(look) != nil { return BuiltInLook.displayName(for: look) }
+        return URL(fileURLWithPath: look).deletingPathExtension().lastPathComponent
+    }
 }
 
 extension ColorGrade {
@@ -141,6 +147,21 @@ enum BuiltInLook {
 
     static func named(_ name: String) -> GradeRecipe? {
         (all + retired).first { $0.name == name }?.recipe
+    }
+
+    static func displayName(for name: String) -> String {
+        switch name {
+        case "Warm film": return "暖调胶片"
+        case "Golden hour": return "黄金时刻"
+        case "Film print": return "胶片冲印"
+        case "Teal and orange": return "青橙色调"
+        case "Pastel": return "柔彩色调"
+        case "Bleach bypass": return "留银漂白"
+        case "Mono": return "黑白单色"
+        case "Cool night": return "冷调夜景"
+        case "Faded": return "褪色胶片"
+        default: return name
+        }
     }
 }
 
