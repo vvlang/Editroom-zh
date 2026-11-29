@@ -602,7 +602,7 @@ private struct MagicSettings: View {
 
     /// Claude Code only when it's on this Mac.
     private var apps: [AgentApp] {
-        [.chatgpt, .claude, .claudeCode].filter { $0 != .claudeCode || connect.states[$0] != .missing }
+        [.chatgpt, .claude, .antigravity, .claudeCode].filter { $0 != .claudeCode || connect.states[$0] != .missing }
     }
 
     var body: some View {
@@ -635,7 +635,7 @@ private struct MagicSettings: View {
                         }
                     }
                     .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.field))
-                    Text("已连接的应用直接使用你现有的 Claude 或 ChatGPT 订阅，无需 API Key。断开连接后，Editroom 将停止响应对应应用的魔法剪辑和外部编辑请求。")
+                    Text("已连接的应用直接使用你现有的 Claude、ChatGPT 或 Antigravity 账号，无需 API Key。断开连接后，Editroom 将停止响应对应应用的 MCP 编辑请求。")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.textFaint)
                         .fixedSize(horizontal: false, vertical: true)
@@ -765,6 +765,7 @@ private struct AppRow: View {
         let id: String? = switch app {
         case .claude, .claudeCode: AgentConnect.claudeBundleID
         case .chatgpt: AgentConnect.chatgptBundleIDs.first { AgentConnect.appURL($0) != nil }
+        case .antigravity: AgentConnect.antigravityBundleIDs.first { AgentConnect.appURL($0) != nil }
         }
         guard let id, let url = AgentConnect.appURL(id) else { return nil }
         return NSWorkspace.shared.icon(forFile: url.path)
@@ -783,6 +784,8 @@ private struct AppRow: View {
         case (.claude, .connected): "已连接。Claude 可直接在此编辑，也可用于魔法剪辑。"
         case (.chatgpt, .ready): "将 Editroom 添加到 ChatGPT 应用中的 Codex。"
         case (.chatgpt, .connected): "已连接。ChatGPT 可直接在此编辑，也可用于魔法剪辑。"
+        case (.antigravity, .ready): "将 Editroom 添加到 Antigravity 的全局 MCP 配置（~/.gemini/config/mcp_config.json）。"
+        case (.antigravity, .connected): "已连接。Antigravity 可直接通过 MCP 在此编辑（含实时光标与撤销支持）。"
         case (.claudeCode, .ready): "将 Editroom 添加到 Claude Code，适用于你的所有项目。"
         case (.claudeCode, .connected): "已连接。新建的 Claude Code 会话可直接在此编辑。"
         default: ""
@@ -862,6 +865,7 @@ private struct UpdateSettings: View {
                 Card(title: "软件更新") {
                     VStack(alignment: .leading, spacing: 12) {
                         Row(name: "已安装版本", value: "\(version) (\(build))")
+                        Row(name: "中文版本开发者", value: "VVLANG")
                         Row(name: "上次检查", value: checked)
                         Divider().overlay(Theme.stroke)
                         Toggle("自动检查更新", isOn: Binding(get: { updates.automatic }, set: { updates.automatic = $0 }))
@@ -888,6 +892,15 @@ private struct UpdateSettings: View {
                         PillButton(title: "查看 GitHub Releases", prominent: false) {
                             NSWorkspace.shared.open(URL(string: "https://github.com/vvlang/Editroom-zh/releases")!)
                         }
+                    }
+                }
+                Card(title: "版权信息") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Row(name: "中文版本开发者", value: "VVLANG")
+                        Text("Copyright © 2026 VVLANG. 基于开源项目 Editroom (MIT License) 构建，内置 FFmpeg (LGPL 2.1+)。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.textDim)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }

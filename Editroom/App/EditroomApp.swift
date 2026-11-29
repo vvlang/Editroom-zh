@@ -179,11 +179,15 @@ enum AboutPanel {
             if let link { attributes[.link] = URL(string: link) }
             credits.append(NSAttributedString(string: text, attributes: attributes))
         }
-        add("使用 ")
+        add("中文版本开发者：")
+        add("VVLANG", link: "https://github.com/vvlang/Editroom-zh")
+        add("\n基于开源项目 ")
+        add("Editroom", link: "https://github.com/robbietilton/Editroom")
+        add(" · 使用 ")
         add("FFmpeg", link: "https://ffmpeg.org")
-        add("，基于 ")
+        add("（")
         add("LGPL 2.1", link: "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html")
-        add(" 协议授权")
+        add("）")
         NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
         NSApp.activate()
         // Links in the text's own colour (white in Dark, black in Light), underlined, not the system blue.

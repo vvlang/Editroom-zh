@@ -4,7 +4,7 @@
 
 专为 Mac 打造的轻量、高速且功能强大的视频剪辑工具。免费、开源，完全由你掌控。
 
-> 本仓库为开源项目 [robbietilton/Editroom](https://github.com/robbietilton/Editroom) 的简体中文汉化版，并通过 GitHub Actions 自动构建发布 macOS DMG 安装包。
+> 本仓库为开源项目 [robbietilton/Editroom](https://github.com/robbietilton/Editroom) 的简体中文汉化版，由 **VVLANG** 维护开发，并通过 GitHub Actions 自动构建发布 macOS DMG 安装包。
 
 Editroom 在仅约 7.5 MB 的轻巧体积内集成了专业剪辑所需的核心功能——调色、变速曲线、转场、音频混音、响度标准化以及任意画幅导出，无需代理或缓冲即可流畅实时播放 4K 素材。只需说出你的想法，就能让 Claude、ChatGPT 或你的 Mac 本地模型为你自动剪辑。
 
@@ -62,7 +62,8 @@ Editroom 在仅约 7.5 MB 的轻巧体积内集成了专业剪辑所需的核心
 支持使用 `@` 引用指定素材、文件夹、片段、标记或 `@playhead` 播放头位置。每次魔法剪辑均可一键撤销。
 
 ### 支持 AI 智能体协作（MCP）
-- 可在 **设置 › 魔法剪辑** 中一键连接 Claude 或 ChatGPT，让 AI 通过 MCP 协议直接编辑打开的项目，并在时间线上实时显示专属光标，无需 API Key。
+- 可在 **设置 › 魔法剪辑** 中一键连接 **Antigravity**、**Claude** 或 **ChatGPT**，让 AI 通过 MCP 协议直接编辑打开的项目，并在时间线上实时显示专属光标，无需 API Key。
+- Antigravity 一键连接会自动配置 `~/.gemini/config/mcp_config.json`，支持通过 `Editroom --mcp` 按需自动唤起并实时剪辑。
 
 ## 系统要求
 
@@ -76,8 +77,9 @@ Editroom 在仅约 7.5 MB 的轻巧体积内集成了专业剪辑所需的核心
 本仓库配置了 GitHub Actions 工作流 [`.github/workflows/release.yml`](.github/workflows/release.yml)：
 - 每次推送到 `main` 分支、推送 `v*` 标签，或在 Actions 页面手动触发时，会自动在 Apple Silicon Xcode 27 环境下编译 Release 版本、打包 DMG 并同步发布到 GitHub Releases。
 
-## 开源许可
+## 版权与开源许可
 
-MIT 协议 — 详见 [LICENSE](LICENSE)。
+- **中文版本开发者**：[VVLANG](https://github.com/vvlang/Editroom-zh)（Copyright © 2026 VVLANG）
+- **原版项目与协议**：基于 [robbietilton/Editroom](https://github.com/robbietilton/Editroom)，遵循 MIT 协议 — 详见 [LICENSE](LICENSE)。
 
 Editroom 内置 [FFmpeg](https://ffmpeg.org) 9.1（基于 GNU LGPL 2.1 或更高版本授权），以独立进程运行用于解码 macOS 原生不支持的格式，详见 [Vendor/ffmpeg](Vendor/ffmpeg/README.md)。更新框架基于 [Sparkle](https://sparkle-project.org)（MIT）。

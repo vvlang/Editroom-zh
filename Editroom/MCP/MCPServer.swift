@@ -163,10 +163,15 @@ final class MCPServer: ObservableObject {
             let info = (json["params"] as? [String: Any])?["clientInfo"] as? [String: Any]
             // Magic's own agent isn't listed as a connected app.
             if draftToken == nil {
-                clients[session!] = Client(id: session!, name: Self.displayName(info?["name"] as? String ?? "Agent"), lastSeen: Date())
+                let rawName = (info?["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    ?? (req.headers["x-editroom-from"] == "antigravity" ? "Antigravity" : "Agent")
+                clients[session!] = Client(id: session!, name: Self.displayName(rawName), lastSeen: Date())
             }
         } else if draftToken == nil, let s = session {
-            if clients[s] == nil { clients[s] = Client(id: s, name: "Agent", lastSeen: Date()) }
+            if clients[s] == nil {
+                let fallback = req.headers["x-editroom-from"] == "antigravity" ? "Antigravity" : "Agent"
+                clients[s] = Client(id: s, name: fallback, lastSeen: Date())
+            }
             clients[s]?.lastSeen = Date()
         }
         // Notifications get no reply.
@@ -184,6 +189,7 @@ final class MCPServer: ObservableObject {
         if s.contains("claude") { return "Claude" }
         if s.contains("codex") { return "Codex" }
         if s.contains("chatgpt") || s.contains("openai") { return "ChatGPT" }
+        if s.contains("antigravity") || s.contains("gemini") || s == "agy" { return "Antigravity" }
         let words = raw.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
         return words.prefix(1).uppercased() + words.dropFirst()
     }

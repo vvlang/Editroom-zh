@@ -3,13 +3,14 @@ import Foundation
 
 /// The AI apps Editroom can connect to with one click.
 enum AgentApp: String, CaseIterable, Identifiable {
-    case claude, chatgpt, claudeCode
+    case claude, chatgpt, antigravity, claudeCode
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .claude: "Claude"
         case .chatgpt: "ChatGPT"
+        case .antigravity: "Antigravity"
         case .claudeCode: "Claude Code"
         }
     }
@@ -19,6 +20,7 @@ enum AgentApp: String, CaseIterable, Identifiable {
         switch self {
         case .claude, .claudeCode: "Claude"
         case .chatgpt: "Codex"
+        case .antigravity: "Antigravity"
         }
     }
 
@@ -26,6 +28,7 @@ enum AgentApp: String, CaseIterable, Identifiable {
         switch self {
         case .claude: URL(string: "https://claude.ai/download")
         case .chatgpt: URL(string: "https://chatgpt.com/download")
+        case .antigravity: URL(string: "https://antigravity.google")
         case .claudeCode: nil
         }
     }
@@ -62,6 +65,7 @@ final class AgentConnect: ObservableObject {
 
     static let claudeBundleID = "com.anthropic.claudefordesktop"
     static let chatgptBundleIDs = ["com.openai.codex", "com.openai.chat"]
+    static let antigravityBundleIDs = ["com.google.antigravity", "com.google.antigravity-ide"]
     static let editroomBundleID = Bundle.main.bundleIdentifier ?? "com.wonderassembly.Editroom"
 
     private var watch: Timer?
@@ -86,6 +90,13 @@ final class AgentConnect: ObservableObject {
             if codexConnected { return .connected }
             let installed = Self.chatgptBundleIDs.contains { Self.appURL($0) != nil }
                 || FileManager.default.fileExists(atPath: codexHome.path)
+            return installed ? .ready : .missing
+        case .antigravity:
+            if antigravityConnected { return .connected }
+            let installed = Self.antigravityBundleIDs.contains { Self.appURL($0) != nil }
+                || antigravityCLI != nil
+                || FileManager.default.fileExists(atPath: antigravityConfigDir.path)
+                || FileManager.default.fileExists(atPath: antigravityLegacyDir.path)
             return installed ? .ready : .missing
         case .claudeCode:
             if claudeCodeConnected { return .connected }
@@ -116,6 +127,7 @@ final class AgentConnect: ObservableObject {
                     // Installed already (and only turned off here): nothing more to do.
                     if !claudeExtensionInstalled { try connectClaude() }
                 case .chatgpt: try connectCodex()
+                case .antigravity: try connectAntigravity()
                 case .claudeCode: try await runClaudeCLI(["mcp", "add", "--scope", "user", "--transport", "http", "editroom", MCPServer.endpoint])
                 }
                 if app == .claude, openInClaude, !claudeExtensionInstalled {
@@ -139,6 +151,7 @@ final class AgentConnect: ObservableObject {
                     // Claude keeps its own list of extensions; Editroom stops answering this one.
                     claudeAppOff = true
                 case .chatgpt: try disconnectCodex()
+                case .antigravity: try disconnectAntigravity()
                 case .claudeCode: try await runClaudeCLI(["mcp", "remove", "--scope", "user", "editroom"])
                 }
                 states[app] = status(of: app)
@@ -210,9 +223,9 @@ final class AgentConnect: ObservableObject {
     }
 
     /// Writes the launcher (refreshed every time, in case Editroom moved) and returns its path.
-    private func writeLauncher(in folder: URL, from: String = "") throws -> URL {
+    private func writeLauncher(in folder: URL, name: String = "editroom-mcp", from: String = "") throws -> URL {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appendingPathComponent("editroom-mcp")
+        let url = folder.appendingPathComponent(name)
         try Self.launcherScript(from: from).write(to: url, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
         return url
@@ -226,7 +239,10 @@ final class AgentConnect: ObservableObject {
         guard !Self.followed, !CommandLine.arguments.contains("--selftest") else { return }
         Self.followed = true
         let fm = FileManager.default
-        var launchers = [(supportFolder.appendingPathComponent("editroom-mcp"), "codex")]
+        var launchers = [
+            (supportFolder.appendingPathComponent("editroom-mcp"), "codex"),
+            (supportFolder.appendingPathComponent("editroom-mcp-antigravity"), "antigravity"),
+        ]
         let extensions = claudeSupport.appendingPathComponent("Claude Extensions", isDirectory: true)
         for item in (try? fm.contentsOfDirectory(at: extensions, includingPropertiesForKeys: nil)) ?? [] {
             if let data = try? Data(contentsOf: item.appendingPathComponent("manifest.json")),
@@ -405,6 +421,78 @@ final class AgentConnect: ObservableObject {
 
     static func tomlString(_ s: String) -> String {
         "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+
+    // MARK: Antigravity (~/.gemini/config/mcp_config.json)
+
+    var antigravityConfigDir: URL { home.appendingPathComponent(".gemini/config", isDirectory: true) }
+    var antigravityLegacyDir: URL { home.appendingPathComponent(".gemini/antigravity", isDirectory: true) }
+    private var antigravityConfig: URL { antigravityConfigDir.appendingPathComponent("mcp_config.json") }
+    private var antigravityLegacyConfig: URL { antigravityLegacyDir.appendingPathComponent("mcp_config.json") }
+
+    var antigravityCLI: URL? {
+        let fm = FileManager.default
+        let h = home.path
+        let known = ["\(h)/.local/bin/agy", "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]
+        return known.first(where: { fm.isExecutableFile(atPath: $0) }).map { URL(fileURLWithPath: $0) }
+    }
+
+    private func hasEditroomMCP(in file: URL) -> Bool {
+        guard let data = try? Data(contentsOf: file),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let servers = json["mcpServers"] as? [String: Any] else { return false }
+        return servers["editroom"] != nil
+    }
+
+    var antigravityConnected: Bool {
+        hasEditroomMCP(in: antigravityConfig) || hasEditroomMCP(in: antigravityLegacyConfig)
+    }
+
+    private func updateAntigravityConfig(at file: URL, entry: [String: Any]?) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var root: [String: Any] = [:]
+        if let data = try? Data(contentsOf: file) {
+            let trimmed = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !trimmed.isEmpty {
+                guard let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw ConnectError(message: "无法解析 \(file.lastPathComponent)，请检查 JSON 格式。")
+                }
+                let backup = file.deletingLastPathComponent().appendingPathComponent("mcp_config.json.before-editroom")
+                if !fm.fileExists(atPath: backup.path) { try? data.write(to: backup, options: .atomic) }
+                root = parsed
+            }
+        }
+        var servers = root["mcpServers"] as? [String: Any] ?? [:]
+        if let entry {
+            servers["editroom"] = entry
+        } else {
+            servers.removeValue(forKey: "editroom")
+        }
+        root["mcpServers"] = servers
+        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        try out.write(to: file, options: .atomic)
+    }
+
+    func connectAntigravity() throws {
+        let launcher = try writeLauncher(in: supportFolder, name: "editroom-mcp-antigravity", from: "antigravity")
+        let entry: [String: Any] = [
+            "command": "/bin/sh",
+            "args": [launcher.path],
+        ]
+        try updateAntigravityConfig(at: antigravityConfig, entry: entry)
+        if FileManager.default.fileExists(atPath: antigravityLegacyConfig.path) {
+            try? updateAntigravityConfig(at: antigravityLegacyConfig, entry: entry)
+        }
+    }
+
+    func disconnectAntigravity() throws {
+        if FileManager.default.fileExists(atPath: antigravityConfig.path) {
+            try updateAntigravityConfig(at: antigravityConfig, entry: nil)
+        }
+        if FileManager.default.fileExists(atPath: antigravityLegacyConfig.path) {
+            try? updateAntigravityConfig(at: antigravityLegacyConfig, entry: nil)
+        }
     }
 
     // MARK: Claude Code

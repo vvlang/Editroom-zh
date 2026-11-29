@@ -121,6 +121,9 @@ jobs:
           body: |
             ## Editroom ${{ steps.meta.outputs.version }} (Build ${{ steps.meta.outputs.build }}) 简体中文汉化版
 
+            - **中文版本开发者**：VVLANG（Copyright © 2026 VVLANG）
+            - **MCP 支持**：支持一键连接 **Antigravity**、Claude 与 ChatGPT
+
             由 GitHub Actions 自动编译打包生成的 macOS（Apple Silicon）Release 版本 DMG。
 
             ### 安装方法
