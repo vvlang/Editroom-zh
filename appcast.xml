@@ -3,18 +3,16 @@
   <channel>
     <title>Editroom</title>
     <item>
-      <title>Version 1.1.4</title>
-      <pubDate>Sun, 29 Nov 2026 05:26:07 +0000</pubDate>
-      <sparkle:version>18</sparkle:version>
-      <sparkle:shortVersionString>1.1.4</sparkle:shortVersionString>
+      <title>Version 1.2.5</title>
+      <pubDate>Wed, 02 Dec 2026 01:53:07 +0000</pubDate>
+      <sparkle:version>26</sparkle:version>
+      <sparkle:shortVersionString>1.2.5</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.1.4</link>
-      <changes><![CDATA[Effects: Color, Hue/Saturation, Levels, Mask and Green Screen, added from the + in the Inspector to one clip or several.
-Copy and paste: ⌥⌘C and ⌥⌘V copy a clip's properties; Copy Grade copies its Color, Hue/Saturation and Levels.
-Transitions: add them to several clips at once, drag their edges to change length, and the sound crossfades too.
-Transitions: dissolves trim the incoming clip to make room when there isn't enough footage, like Final Cut.
-Fixes: a keyframe diamond, ⋯ menus in the Inspector, and steadier speed edits.]]></changes>
-      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.1.4/Editroom.dmg" sparkle:edSignature="sRXk1Cw1eHxdOnyqxUIvPQtNaCEhyYk6YHc5BMLM7yEeckww/KYSPVBVAH6KRhYs7WO71D78LPRO8zhW22EYBg==" length="13158559" type="application/octet-stream"/>
+      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.2.5</link>
+      <changes><![CDATA[Fixed opening audio frames getting clipped when pressing Play after pausing or scrubbing, including on Apple Studio Display and external speakers
+Fixed the playhead and viewer briefly jumping back when jumping to a cut (Up/Down) and immediately pressing Play
+Improved audio/video start synchronization so picture and sound launch together cleanly on busy timelines]]></changes>
+      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.2.5/Editroom.dmg" sparkle:edSignature="//AdF2+mXWjMAbiB/oBkrI434DXYUH/bfHeG4CjkrZxwmMiSY9hyb34soxODyAqhiTylf6KFlqHl8FVf44ybAQ==" length="13643412" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>

@@ -26,6 +26,8 @@ final class TimelineViewState: ObservableObject {
     @Published var viewHeight: CGFloat = 300
     /// Set until the timeline has reported its real size and the tracks have been centred in it.
     var needsInitialCentering = true
+    /// Set when a non-empty project is opened so the timeline fits its entire duration once its real width is known.
+    var needsInitialFit = false
 
     static let rowRange: ClosedRange<CGFloat> = 30...110
 }
@@ -143,7 +145,14 @@ final class EditorModel: ObservableObject {
     @Published var sticky = UserDefaults.standard.bool(forKey: "stickyEdges") {
         didSet { UserDefaults.standard.set(sticky, forKey: "stickyEdges") }
     }
-    @Published private(set) var isPlaying = false
+    nonisolated(unsafe) private var gateActive = false
+    @Published private(set) var isPlaying = false {
+        didSet {
+            guard isPlaying != oldValue else { return }
+            gateActive = isPlaying
+            if isPlaying { PlaybackGate.beginPlayback() } else { PlaybackGate.endPlayback() }
+        }
+    }
     @Published private(set) var fileURL: URL?
     @Published private(set) var isDirty = false
     @Published var showExport = false
@@ -236,6 +245,7 @@ final class EditorModel: ObservableObject {
         }
         media.onStillLoaded = { [weak self] in self?.setNeedsRebuild() }
         media.onReverseReady = { [weak self] in self?.setNeedsRebuild() }
+        media.onEnhanceReady = { [weak self] in self?.setNeedsRebuild() }
         Task {
             await BaseVideo.load()
             self.setNeedsRebuild()
@@ -653,6 +663,12 @@ final class EditorModel: ObservableObject {
     private var autosaveTimer: Timer?
     private var lastEdit = Date.distantPast
     private var lastRecovered: Project?
+    private let autosaveQueue = DispatchQueue(label: "editroom.autosave", qos: .utility)
+    private var autosaveInFlight = false
+
+    deinit {
+        if gateActive { PlaybackGate.endPlayback() }
+    }
 
     /// Unsaved work on an untitled project is kept here, and reopened on the next launch (one for each tab).
     var recoveryURL: URL {
@@ -701,9 +717,90 @@ final class EditorModel: ObservableObject {
 
     /// Two seconds after the last change, and never in the middle of a drag: a saved project is
     /// saved in place (or, with Auto-save off, kept in the recovery copy), and untitled work goes to the recovery copy.
+    /// Encodes and writes atomically on a background queue so Dropbox/iCloud/disk fsync never stalls playback.
     private func autosaveIfIdle() {
-        guard isDirty, liveSnapshot == nil, Date().timeIntervalSince(lastEdit) > 2 else { return }
-        autosaveNow()
+        guard isDirty, liveSnapshot == nil, !needsRestore, !autosaveInFlight, Date().timeIntervalSince(lastEdit) > 2 else { return }
+        if let url = fileURL, Self.autosaves {
+            // Copies dropped from Photos while it was unsaved go beside the project first.
+            adoptHeldMedia(projectDir: url.deletingLastPathComponent())
+            var saved = project
+            let snapshot = project
+            saved.stampRelativePaths(projectDir: url.deletingLastPathComponent())
+            let removeRecovery = recoveryFor != nil
+            let recURL = recoveryURL
+            autosaveInFlight = true
+            autosaveQueue.async { [weak self] in
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                let ok: Bool
+                if let data = try? encoder.encode(SavedDocument(project: saved)) {
+                    ok = (try? data.write(to: url, options: .atomic)) != nil
+                    if ok && removeRecovery { try? FileManager.default.removeItem(at: recURL) }
+                } else {
+                    ok = false
+                }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.autosaveInFlight = false
+                        guard ok else { return }
+                        self.recoveryFor = nil
+                        self.lastRecovered = nil
+                        self.lastSession = url.path
+                        if self.project == snapshot { self.isDirty = false }
+                    }
+                }
+            }
+        } else if let url = fileURL {
+            guard lastRecovered != project else { return }
+            let snapshot = project
+            let recURL = recoveryURL
+            autosaveInFlight = true
+            autosaveQueue.async { [weak self] in
+                let ok: Bool
+                if let data = try? JSONEncoder().encode(SavedDocument(project: snapshot)) {
+                    ok = (try? data.write(to: recURL, options: .atomic)) != nil
+                } else {
+                    ok = false
+                }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.autosaveInFlight = false
+                        guard ok else { return }
+                        self.lastRecovered = snapshot
+                        self.recoveryFor = url.path
+                        self.lastSession = url.path
+                    }
+                }
+            }
+        } else if project.clips.isEmpty && project.assets.isEmpty {
+            let recURL = recoveryURL
+            autosaveQueue.async { try? FileManager.default.removeItem(at: recURL) }
+            if lastSession == "untitled" { lastSession = nil }
+        } else if lastRecovered != project {
+            let snapshot = project
+            let recURL = recoveryURL
+            autosaveInFlight = true
+            autosaveQueue.async { [weak self] in
+                let ok: Bool
+                if let data = try? JSONEncoder().encode(SavedDocument(project: snapshot)) {
+                    ok = (try? data.write(to: recURL, options: .atomic)) != nil
+                } else {
+                    ok = false
+                }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.autosaveInFlight = false
+                        guard ok else { return }
+                        self.lastRecovered = snapshot
+                        self.recoveryFor = nil
+                        self.lastSession = "untitled"
+                    }
+                }
+            }
+        }
     }
 
     func autosaveNow() {
@@ -880,7 +977,13 @@ final class EditorModel: ObservableObject {
         body(&p)
         guard p != project else { return }
         if liveSnapshot == nil { liveSnapshot = project }
+        let gainsChanged = p.audioTracks.count == project.audioTracks.count
+            && zip(p.audioTracks, project.audioTracks).contains { $0.gainDB != $1.gainDB }
         project = p
+        // Track gain drags take effect immediately on `AudioStream` without waiting for the 30ms rebuild timer.
+        if gainsChanged {
+            engine.audio.setTrackGains(Dictionary(uniqueKeysWithValues: project.audioTracks.map { ($0.id, Float(dbToLinear($0.gainDB))) }))
+        }
         isDirty = true
         setNeedsRebuild()
         liveTimer?.invalidate()
@@ -969,8 +1072,9 @@ final class EditorModel: ObservableObject {
             if valid != captionSelection { captionSelection = valid }
         }
         if project.captions == nil { captionsFocused = false }
-        // Muting and soloing are heard at once, not after the rebuild.
+        // Muting, soloing and track gain are heard at once, not after the rebuild.
         engine.audio.setAudible(Dictionary(uniqueKeysWithValues: project.audioTracks.map { ($0.id, project.isAudible($0)) }))
+        engine.audio.setTrackGains(Dictionary(uniqueKeysWithValues: project.audioTracks.map { ($0.id, Float(dbToLinear($0.gainDB))) }))
         let valid = selection.intersection(Set(project.clips.map(\.id)))
         if valid != selection { selection = valid }
         isDirty = true
@@ -1005,13 +1109,15 @@ final class EditorModel: ObservableObject {
         rebuildNow()
     }
 
-    private func rebuildNow() {
+    private func rebuildNow(refreshPlayer: Bool = true) {
         guard rebuildPending else { return }
         rebuildPending = false
         if isBackground { rebuildOnWake = true; return }
         lastRebuild = CACurrentMediaTime()
-        engine.rebuild(project: project, media: media, at: playhead)
-        if audioScrub { scrubber.prepare(project: project, media: media) }
+        engine.rebuild(project: project, media: media, at: playhead, refresh: refreshPlayer)
+        // Defer full-timeline AudioScrubber re-rendering while actively playing so mute/solo/live edits
+        // don't spin up a background full-length audio decode competing with playback.
+        if audioScrub, !isPlaying { scrubber.prepare(project: project, media: media) }
         if isPlaying && engine.isEmpty { isPlaying = false }
     }
 
@@ -1027,16 +1133,17 @@ final class EditorModel: ObservableObject {
         lastTick = CACurrentMediaTime()
         if startOnTick {
             startOnTick = false
-            if isPlaying { engine.play() }
+            if isPlaying { engine.play(from: playhead) }
         }
         if isPlaying {
+            let dur = project.duration
+            let span = project.playRange ?? (0, dur)
             // Looping: the engine starts over on its own, with no pause, once it's ready to.
-            engine.loopSpan = loop && project.duration > 0 ? loopSpan : nil
+            engine.loopSpan = loop && dur > 0 ? span : nil
             engine.serviceLoop()
-            playhead = engine.takeWrap() && loop ? loopSpan.start : min(engine.currentTime, max(engine.duration, 0))
+            playhead = engine.takeWrap() && loop ? span.start : min(engine.currentTime, max(engine.duration, 0))
             // Within a frame of the end, or stopped by the player: start over when looping (with a
             // seek, when the engine isn't ready to loop by itself yet).
-            let span = loopSpan
             if loop, !engine.loopsItself, span.end > 0, playhead >= span.end - 1 / project.fps || !engine.isPlaying {
                 playhead = span.start
                 engine.seek(to: span.start)
@@ -1168,7 +1275,7 @@ final class EditorModel: ObservableObject {
             }
             return
         }
-        guard skimming, !isPlaying else { return }
+        guard skimming, !isPlaying, project.duration > 0 else { return }
         let time = min(max(0, project.snapFrame(t)), project.duration)
         guard time != skimTime else { return }
         skimTime = time
@@ -1184,6 +1291,7 @@ final class EditorModel: ObservableObject {
     static let playFromSkimmerKey = "playFromSkimmer"
 
     func play() {
+        sourcePreview.clear()
         if let s = skimTime {
             if UserDefaults.standard.object(forKey: Self.playFromSkimmerKey) as? Bool ?? true {
                 playhead = s
@@ -1211,7 +1319,7 @@ final class EditorModel: ObservableObject {
         if onScreen, CACurrentMediaTime() - lastTick > 0.1 {
             startOnTick = true
         } else {
-            engine.play()
+            engine.play(from: playhead)
         }
         isPlaying = true
     }
@@ -1222,11 +1330,20 @@ final class EditorModel: ObservableObject {
         engine.pause()
         engine.loopSpan = nil
         isPlaying = false
-        playhead = project.snapFrame(engine.currentTime)
-        engine.seek(to: playhead)
+        let raw = engine.currentTime
+        playhead = project.snapFrame(raw)
+        // Skip a redundant exact seek when the viewer is already showing the paused frame — avoids flushing
+        // the hardware decoder and re-decoding from the previous keyframe on large 4K long-GOP files.
+        if abs(engine.shownTime - playhead) > 1.5 / max(project.fps, 1) || engine.seekInFlight {
+            engine.seek(to: playhead)
+        } else {
+            engine.setPausedTime(playhead)
+        }
+        if audioScrub { scrubber.prepare(project: project, media: media) }
     }
 
     func seek(to time: Double) {
+        sourcePreview.clear()
         skimTime = nil
         settleWork?.cancel()
         engine.endScrubFrames()
@@ -1241,6 +1358,7 @@ final class EditorModel: ObservableObject {
     /// Moving the playhead by dragging it: the viewer keeps up with the nearest frame it can show at
     /// once, and the exact frame follows when the drag rests for a moment or stops.
     func scrub(to time: Double) {
+        sourcePreview.clear()
         skimTime = nil
         if isPlaying {
             engine.pause()
@@ -1249,9 +1367,46 @@ final class EditorModel: ObservableObject {
         playhead = max(0, project.snapFrame(time))
         // A frame from the made-ahead ones at once if they're there; the player's own seek otherwise.
         if !engine.showScrubFrame(at: playhead, cache: media.scrubCache) {
+            engine.endScrubFrames()
             engine.seek(to: playhead, fast: true)
+        } else {
+            // Prime audio directly at the scrubbed playhead so pressing Play right after scrubbing is already ready.
+            engine.scheduleAudioPrime(at: playhead, delay: 0.035)
         }
         settleSoon()
+    }
+
+    /// Live-previews a paused edit at `time` (used while dragging keyframe/ramp graph dots): refreshes
+    /// `engine.instruction` without kicking off a competing `AVPlayer` seek, and keeps the viewer on a
+    /// single rendering pipeline throughout the drag so slow drags never flicker between two values.
+    func previewAt(_ time: Double) {
+        skimTime = nil
+        settleWork?.cancel()
+        guard !isPlaying else { return }
+        let target = max(0, project.snapFrame(time))
+        let moved = abs(target - playhead) > 1e-6
+        playhead = target
+        rebuildNow(refreshPlayer: false)
+        if !engine.showScrubFrame(at: playhead, cache: media.scrubCache) {
+            engine.endScrubFrames()
+            engine.seek(to: playhead, fast: moved)
+        }
+    }
+
+    /// Ends a live keyframe/ramp drag and snaps the viewer back to `time` immediately via `ScrubCache`
+    /// while the exact `AVPlayer` frame settles seamlessly in the background.
+    func endPreview(returningTo time: Double) {
+        skimTime = nil
+        settleWork?.cancel()
+        guard !isPlaying else { return }
+        playhead = max(0, project.snapFrame(time))
+        rebuildNow(refreshPlayer: false)
+        if engine.showScrubFrame(at: playhead, cache: media.scrubCache) {
+            engine.settleAfterScrub(to: playhead)
+        } else {
+            engine.endScrubFrames()
+            engine.seek(to: playhead)
+        }
     }
 
     private var settleWork: DispatchWorkItem?
@@ -1397,6 +1552,7 @@ final class EditorModel: ObservableObject {
 
     /// Zooms around the playhead: it keeps its place on screen, or is brought to the centre if it was off screen.
     func setZoom(_ newPPS: CGFloat) {
+        view.needsInitialFit = false
         let old = view.pps
         let pps = min(TimelineViewState.maxPPS, max(minPPS, newPPS))
         guard abs(pps - old) > 1e-9 else { return }
@@ -2074,6 +2230,53 @@ final class EditorModel: ObservableObject {
         }
     }
 
+    enum TransformAxis { case x, y }
+
+    /// X or Y's diamond: turns an animated move on for one or several clips (each fitted to its own length),
+    /// or off when they all have one, as one undo step. Keeps any existing offset untouched when non-zero;
+    /// when centered (0), nudges the target slightly so the curve immediately shows a visible move.
+    func toggleAxisMove(_ axis: TransformAxis, _ ids: [UUID]) {
+        let clips = ids.compactMap { project.clip($0) }.filter(\.isTransformable)
+        guard !clips.isEmpty else { return }
+        let has: (Clip) -> Bool = { axis == .x ? $0.transform?.xMove != nil : $0.transform?.yMove != nil }
+        let allOn = clips.allSatisfy(has)
+        let set = Set(clips.map(\.id))
+        mutate { p in
+            for i in p.clips.indices where set.contains(p.clips[i].id) {
+                if allOn {
+                    if axis == .x { p.clips[i].transform?.xMove = nil } else { p.clips[i].transform?.yMove = nil }
+                    if p.clips[i].transform?.isIdentity == true { p.clips[i].transform = nil }
+                } else if !has(p.clips[i]) {
+                    var t = p.clips[i].transform ?? ClipTransform()
+                    let cur = axis == .x ? t.x : t.y
+                    let reach = t.axisReach
+                    // Centered clips get a modest starter offset so turning the keyframe on shows a clear ramp;
+                    // already-positioned clips move from 0 to their current offset losslessly.
+                    if abs(cur) < 1e-4, reach > 1e-4 {
+                        let nudge = t.fills ? -min(0.25, reach * 0.5) : min(0.25, reach * 0.5)
+                        if axis == .x { t.x = nudge } else { t.y = nudge }
+                    }
+                    let move = AxisMove.starter(ZoomMove.newMode, from: 0, length: p.clips[i].duration)
+                    if axis == .x { t.xMove = move } else { t.yMove = move }
+                    p.clips[i].transform = t
+                }
+            }
+        }
+        if !allOn, clips.count == 1 { showAxisTarget(clips[0].id, axis: axis) }
+    }
+
+    func showAxisTarget(_ id: UUID, axis: TransformAxis) {
+        guard !isPlaying, let c = project.clip(id) else { return }
+        let move = axis == .x ? c.transform?.xMove : c.transform?.yMove
+        guard let move else {
+            if c.transform?.zoom != nil { showZoomed(id) }
+            return
+        }
+        let u = playhead - c.start
+        if u >= 0, u < c.duration, move.amount(at: u) > 0.999 { return }
+        seek(to: c.start + move.targetTime(length: c.duration))
+    }
+
     func showZoomed(_ id: UUID) {
         guard !isPlaying, let c = project.clip(id), let z = c.transform?.zoom else { return }
         let u = playhead - c.start
@@ -2360,6 +2563,7 @@ final class EditorModel: ObservableObject {
                     c.gainDB = s.gainDB
                     c.fadeIn = min(s.fadeIn, c.duration); c.fadeOut = min(s.fadeOut, c.duration)
                     c.fadeInCurve = s.fadeInCurve; c.fadeOutCurve = s.fadeOutCurve
+                    c.voiceIsolation = s.voiceIsolation
                 } else if let s = copied.picture {
                     c.fadeIn = min(s.fadeIn, c.duration); c.fadeOut = min(s.fadeOut, c.duration)
                     c.fadeInCurve = s.fadeInCurve; c.fadeOutCurve = s.fadeOutCurve
@@ -2386,13 +2590,13 @@ final class EditorModel: ObservableObject {
             selection.contains(c.id) && (c.transform.map { !$0.isIdentity } ?? false || c.fadeIn > 0 || c.fadeOut > 0
                 || c.gainDB != 0 || c.grade.map { !$0.isNeutral } ?? false || c.hueSaturation.map { !$0.isNeutral } ?? false
                 || c.levels.map { !$0.isNeutral } ?? false || c.mask.map { $0 != ClipMask() } ?? false
-                || c.greenScreen.map { $0 != ChromaKey() } ?? false)
+                || c.greenScreen.map { $0 != ChromaKey() } ?? false || c.voiceIsolation.map { $0 != VoiceIsolation(on: $0.on) } ?? false)
         }
     }
     var canRemoveEffects: Bool {
         project.clips.contains { c in
             selection.contains(c.id) && (c.grade != nil || c.hueSaturation != nil || c.levels != nil || c.mask != nil
-                || c.greenScreen != nil || c.dropShadow != nil)
+                || c.greenScreen != nil || c.dropShadow != nil || c.voiceIsolation != nil)
         }
     }
 
@@ -2410,6 +2614,7 @@ final class EditorModel: ObservableObject {
                 if c.levels != nil { c.levels = LevelsAdjust() }
                 if c.mask != nil { c.mask = ClipMask() }
                 if c.greenScreen != nil { c.greenScreen = ChromaKey() }
+                if c.voiceIsolation != nil { c.voiceIsolation = VoiceIsolation() }
                 p.clips[i] = c
             }
         }
@@ -2425,6 +2630,7 @@ final class EditorModel: ObservableObject {
                 p.clips[i].mask = nil
                 p.clips[i].greenScreen = nil
                 p.clips[i].dropShadow = nil
+                p.clips[i].voiceIsolation = nil
             }
         }
     }
@@ -2944,7 +3150,14 @@ final class EditorModel: ObservableObject {
         project = p
         fileURL = url
         isDirty = false
-        setView(scrollX: 0)
+        if p.duration > 0 {
+            // Fit the entire timeline and its contents on open (and re-fit once the window reports its real width).
+            view.needsInitialFit = true
+            zoomToFit()
+        } else {
+            view.needsInitialFit = false
+            setView(pps: 80, scrollX: 0)
+        }
         fitRows()
         setNeedsRebuild()
         Task {

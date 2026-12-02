@@ -174,7 +174,15 @@ enum KeyCommands {
         // the timeline, which the full-screen viewer takes out of the window.
         if let w = TimelineCanvas.current?.window { editor = w }
         guard editor === window, window.attachedSheet == nil, window.sheetParent == nil,
-              !(window is NSPanel) else { return false }
+              !(window is NSPanel) else {
+            // A plain key that's a menu shortcut (⌫, S, K…) would be taken by the menu and act on the timeline behind:
+            // it goes to the window in front instead.
+            if let combo, keys.isTypedMenuKey(combo) {
+                window.sendEvent(e)
+                return true
+            }
+            return false
+        }
 
         if e.keyCode == 53, e.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
             if model.viewerOnly { model.toggleViewerFullScreen(); return true }
@@ -186,8 +194,8 @@ enum KeyCommands {
             return true
         }
         guard let combo, let action = keys.action(for: combo) else { return false }
-        // ⌘ shortcuts of menu items go to the menu, so it flashes.
-        if action.inMenu, combo.command { return false }
+        // A menu item's own ⌘ shortcut goes to the menu, so it flashes; its others (New's ⌘T) are taken here.
+        if action.inMenu, combo.command, combo == keys.combos(action).first { return false }
         perform(action, model)
         return true
     }
@@ -200,7 +208,6 @@ enum KeyCommands {
         case .saveAs: model.saveAs()
         case .importMedia: model.showImportPanel()
         case .export: model.showExport = true
-        case .newTab: Workspace.shared.newTab()
         case .closeTab: Workspace.shared.closeActive()
         case .previousTab: Workspace.shared.selectPrevious()
         case .nextTab: Workspace.shared.selectNext()

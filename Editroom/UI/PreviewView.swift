@@ -72,12 +72,14 @@ final class PreviewSurface: NSView {
     }
 
     @objc private func step(_ sender: CADisplayLink) {
-        if let buffer = model.engine.pullFrame() {
+        if model.engine.isEmpty {
+            if current != nil {
+                current = nil
+                show(nil)
+            }
+        } else if let buffer = model.engine.pullFrame() {
             current = buffer
             show(buffer)
-        } else if model.engine.isEmpty, current != nil {
-            current = nil
-            layer?.contents = nil
         }
         model.tick()
     }
@@ -91,15 +93,14 @@ struct PreviewSurfaceView: NSViewRepresentable {
 
 struct PreviewView: View {
     @ObservedObject var model: EditorModel
-    @ObservedObject var clock: Clock
     @ObservedObject var source: SourcePreviewState
     @State private var moveStart: (x: Double, y: Double)?
+    @State private var moveEditStart: (x: Bool, y: Bool) = (false, false)
     /// Viewer magnification; nil fits the frame to the space available.
     @State private var zoom: Double?
 
     init(model: EditorModel) {
         self.model = model
-        self.clock = model.clock
         self.source = model.sourcePreview
     }
 
@@ -188,9 +189,22 @@ struct PreviewView: View {
                                 }
                             } else if c.isTransformable {
                                 let tf = c.transform ?? ClipTransform()
-                                // A zooming clip: framed on the picture all the way in.
-                                if moveStart == nil, tf.zoom != nil { model.showZoomed(c.id) }
-                                if moveStart == nil { moveStart = tf.zoomedOffset }
+                                if moveStart == nil {
+                                    let u = model.playhead - c.start
+                                    let atStartX = tf.xMove.map { u >= -1e-3 && u <= c.duration + 1e-3 && $0.amount(at: u) <= 0.001 } ?? false
+                                    let atStartY = tf.yMove.map { u >= -1e-3 && u <= c.duration + 1e-3 && $0.amount(at: u) <= 0.001 } ?? false
+                                    moveEditStart = (atStartX, atStartY)
+                                    // If parked on the start plateau of an X/Y move, dragging sets its Start framing;
+                                    // otherwise jump to the zoomed/target framing and edit the target X/Y.
+                                    if !atStartX && !atStartY {
+                                        if tf.zoom != nil { model.showZoomed(c.id) }
+                                        else if tf.xMove != nil { model.showAxisTarget(c.id, axis: .x) }
+                                        else if tf.yMove != nil { model.showAxisTarget(c.id, axis: .y) }
+                                    }
+                                    let sx = atStartX ? (tf.xMove?.from ?? tf.zoomedOffset.x) : tf.zoomedOffset.x
+                                    let sy = atStartY ? (tf.yMove?.from ?? tf.zoomedOffset.y) : tf.zoomedOffset.y
+                                    moveStart = (sx, sy)
+                                }
                                 guard let s = moveStart else { return }
                                 var nx = s.x + Double(v.translation.width / w)
                                 var ny = s.y + Double(v.translation.height / h)
@@ -203,14 +217,18 @@ struct PreviewView: View {
                                     nx = min(max(nx, -m), m); ny = min(max(ny, -m), m)
                                 }
                                 let width = Double(model.project.width), height = Double(model.project.height)
+                                let rx = (nx * width).rounded() / width
+                                let ry = (ny * height).rounded() / height
+                                let editStart = moveEditStart
                                 setTransform(c.id) {
-                                    $0.x = (nx * width).rounded() / width
-                                    $0.y = (ny * height).rounded() / height
+                                    if editStart.x, $0.xMove != nil { $0.xMove?.from = rx } else { $0.x = rx }
+                                    if editStart.y, $0.yMove != nil { $0.yMove?.from = ry } else { $0.y = ry }
                                 }
                             }
                         }
                         .onEnded { _ in
                             moveStart = nil
+                            moveEditStart = (false, false)
                             model.commitLive()
                         }
                 )
@@ -335,7 +353,7 @@ private struct MaskHandles: View {
 
 struct TransportBar: View {
     @ObservedObject var model: EditorModel
-    @ObservedObject var clock: Clock
+    let clock: Clock
     /// Redraws the times when Show time as changes.
     @ObservedObject private var themes = ThemeStore.shared
     let meters: MeterState
@@ -348,7 +366,7 @@ struct TransportBar: View {
         ZStack {
             HStack(alignment: .center, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    TimecodeField(time: Double(clock.frame) / fps, fps: fps) { model.seek(to: $0) }
+                    LiveTimecodeField(clock: clock, fps: fps) { model.seek(to: $0) }
                     Text("/ " + Timecode.string(model.project.duration, fps: fps))
                         .font(Theme.mono(11.5, .regular))
                         .foregroundStyle(Theme.textFaint)
@@ -498,6 +516,17 @@ private struct EmptyViewerPrompt: View {
             .onTapGesture { if !hasMedia { onImport() } }
             .frame(width: g.size.width, height: g.size.height)
         }
+    }
+}
+
+/// Isolates per-frame `Clock` observation so playback only re-evaluates the timecode text, not `PreviewView` or `TransportBar`.
+private struct LiveTimecodeField: View {
+    @ObservedObject var clock: Clock
+    let fps: Double
+    let onJump: (Double) -> Void
+
+    var body: some View {
+        TimecodeField(time: Double(clock.frame) / fps, fps: fps, onJump: onJump)
     }
 }
 

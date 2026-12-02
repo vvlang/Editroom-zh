@@ -182,6 +182,8 @@ struct Clip: Identifiable, Codable, Hashable {
     var dropShadow: TextShadow?
     var hueSaturation: HueSaturation?
     var levels: LevelsAdjust?
+    /// Voice Isolation, on a sound clip.
+    var voiceIsolation: VoiceIsolation?
 
     var isFreeze: Bool { freeze == true }
     var playsBackwards: Bool { reversed == true }
@@ -217,14 +219,18 @@ struct Clip: Identifiable, Codable, Hashable {
         duration -= d
         if playsSource { sourceStart = max(0, newSource) }
         clampFades()
-        // A zoom stays on the picture it was on.
+        // A zoom or X/Y move stays on the picture it was on.
         transform?.zoom?.shift(by: d, length: duration)
+        transform?.xMove?.shift(by: d, length: duration)
+        transform?.yMove?.shift(by: d, length: duration)
     }
 
     mutating func trimTail(to t: Double) {
         duration = t - start
         clampFades()
         transform?.zoom?.fit(length: duration)
+        transform?.xMove?.fit(length: duration)
+        transform?.yMove?.fit(length: duration)
     }
 }
 
@@ -351,7 +357,41 @@ struct LevelsAdjust: Codable, Hashable {
     var on = true
     var black = 0.0
     var white = 255.0
-    var isNeutral: Bool { black <= 0 && white >= 255 }
+    /// Photoshop's middle (gamma) point: above 1 lifts the midtones, below darkens them; black and white stay put.
+    /// Optional so projects from before it read as 1.
+    var midtones: Double?
+    var gamma: Double { min(max(midtones ?? 1, Self.midtoneRange.lowerBound), Self.midtoneRange.upperBound) }
+    /// Photoshop's gamma range, as far as it's ever taken.
+    static let midtoneRange = 0.01...9.99
+    var isNeutral: Bool { black <= 0 && white >= 255 && abs(gamma - 1) < 0.005 }
+
+    /// Where the middle line sits on the 0...255 scale, the Midtones value shown: the input that comes out mid-grey, as
+    /// Photoshop draws it. Halfway between black and white leaves the midtones as they are; nearer black brightens.
+    var midPoint: Double { black + (white - black) * pow(0.5, gamma) }
+    /// How near black or white the middle line may go.
+    var midRange: ClosedRange<Double> {
+        let gap = min(2, (white - black) / 4)
+        return (black + gap)...(white - gap)
+    }
+    /// The midtones (gamma) that put the middle line at `x` (0...255), kept a little inside black and white; nil when
+    /// that's the middle, which leaves them as they are.
+    func midtones(at x: Double) -> Double? {
+        let r = midRange
+        let x = min(max(x, r.lowerBound), r.upperBound)
+        if abs(x - (black + white) / 2) <= 0.5 { return nil }
+        let u = (x - black) / max(white - black, 1e-6)
+        return min(max(log(u) / log(0.5), Self.midtoneRange.lowerBound), Self.midtoneRange.upperBound)
+    }
+}
+
+/// Voice Isolation, as Final Cut's: the voice kept (with a fixed, gentle polish) and everything else turned down by
+/// `amount` (0-100): 0 leaves all of it, 100 takes it all out.
+struct VoiceIsolation: Codable, Hashable {
+    var on = true
+    var amount = 100.0
+
+    /// What a file's two made-ahead sounds play at: the voice, and everything else.
+    var mix: (voice: Double, rest: Double) { (1, 1 - min(max(amount, 0), 100) / 100) }
 }
 
 /// Green screen (or blue): that colour taken out of the picture. `threshold` (0-100) is how much of it goes,
@@ -373,6 +413,10 @@ struct ClipTransform: Codable, Hashable {
     var y = 0.0
     /// Moving between the full frame and this framing over the clip (the zoom button on Scale).
     var zoom: ZoomMove?
+    /// Moving across X over the clip (the keyframe button on X).
+    var xMove: AxisMove?
+    /// Moving down Y over the clip (the keyframe button on Y).
+    var yMove: AxisMove?
 
     var isIdentity: Bool { self == ClipTransform() }
     static let scaleRange = 0.05...10.0
@@ -512,7 +556,7 @@ struct Marker: Codable, Hashable, Identifiable {
 extension Project {
     static let minClip = 1.0 / 60.0
 
-    var duration: Double { clips.map(\.end).max() ?? 0 }
+    var duration: Double { clips.reduce(0) { max($0, $1.end) } }
     var size: CGSize { CGSize(width: width, height: height) }
     var aspect: CGFloat { CGFloat(width) / CGFloat(max(1, height)) }
 
@@ -525,7 +569,9 @@ extension Project {
 
     func clip(_ id: UUID) -> Clip? { clips.first { $0.id == id } }
 
-    func track(_ id: UUID) -> Track? { (videoTracks + audioTracks).first { $0.id == id } }
+    func track(_ id: UUID) -> Track? {
+        videoTracks.first { $0.id == id } ?? audioTracks.first { $0.id == id }
+    }
     func isLocked(_ trackID: UUID) -> Bool { track(trackID)?.locked ?? false }
 
     /// Drops clips on locked tracks.
@@ -925,6 +971,29 @@ extension Project {
         return true
     }
 
+    /// Stationary clip edges that block `changed` from fitting without overlap (e.g. a detached audio tail
+    /// on A1 stopping a sticky video trim on V1). `isRightEdge` marks which side of the blocking clip is hit.
+    func trimBlockers(_ changed: [UUID: Clip]) -> [(clipID: UUID, isRightEdge: Bool)] {
+        var blockers: [(clipID: UUID, isRightEdge: Bool)] = []
+        var seen = Set<UUID>()
+        let all = clips.map { changed[$0.id] ?? $0 }
+        for (_, group) in Dictionary(grouping: all, by: \.trackID) {
+            let sorted = group.sorted { $0.start < $1.start }
+            for (a, b) in zip(sorted, sorted.dropFirst()) where changed[a.id] != nil || changed[b.id] != nil {
+                guard a.end > b.start + 1e-6 else { continue }
+                if changed[a.id] == nil {
+                    if seen.insert(a.id).inserted { blockers.append((a.id, true)) }
+                } else if changed[b.id] == nil {
+                    if seen.insert(b.id).inserted { blockers.append((b.id, false)) }
+                } else {
+                    if seen.insert(a.id).inserted { blockers.append((a.id, true)) }
+                    if seen.insert(b.id).inserted { blockers.append((b.id, false)) }
+                }
+            }
+        }
+        return blockers
+    }
+
     // MARK: Transitions
 
     /// The clip ending where this one starts, on the same track.
@@ -1032,9 +1101,15 @@ extension Project {
 
     /// How transitions on either side of a clip change the way it's drawn.
     func transitionPlan(_ c: Clip) -> TransitionPlan {
+        guard c.kind != .audio else { return TransitionPlan() }
+        return transitionPlan(c, previous: previous(touching: c), next: next(touching: c))
+    }
+
+    /// O(1) variant when the caller already has clips sorted per track.
+    func transitionPlan(_ c: Clip, previous prev: Clip?, next nxt: Clip?) -> TransitionPlan {
         var plan = TransitionPlan()
         guard c.kind != .audio else { return plan }
-        if let a = previous(touching: c), let span = transitionSpan(from: a, into: c), let kind = c.transitionIn?.kind {
+        if let a = prev, let span = transitionSpan(from: a, into: c), let kind = c.transitionIn?.kind {
             if kind == .dipToBlack {
                 plan.reveal = TransitionEdge(start: c.start, end: span.end, kind: kind)
             } else {
@@ -1042,7 +1117,7 @@ extension Project {
                 if span.fromHead { plan.leadIn = c.start - span.start }
             }
         }
-        if let b = next(touching: c), let span = transitionSpan(from: c, into: b), let kind = b.transitionIn?.kind {
+        if let b = nxt, let span = transitionSpan(from: c, into: b), let kind = b.transitionIn?.kind {
             if kind == .dipToBlack {
                 plan.conceal = TransitionEdge(start: span.start, end: c.end, kind: kind)
             } else if !span.fromHead {
@@ -1134,6 +1209,8 @@ extension Project {
             clips[i].clampFades()
             let length = clips[i].duration
             clips[i].transform?.zoom?.fit(length: length)
+            clips[i].transform?.xMove?.fit(length: length)
+            clips[i].transform?.yMove?.fit(length: length)
         }
         // The caption track goes with the last captioned clip (deleted, or its captions taken off): it could
         // never show anything again. Undo brings both back.

@@ -22,6 +22,7 @@ struct ExportSheet: View {
     @State private var folder = URL(fileURLWithPath: NSHomeDirectory())
     @StateObject private var player = PreviewPlayer()
     @FocusState private var nameFocused: Bool
+    @AppStorage(FCPXMLExporter.enabledKey) private var fcpxmlEnabled = false
 
     private var heights: [(String, Int?)] {
         let p = model.project
@@ -44,6 +45,7 @@ struct ExportSheet: View {
     }
 
     private var isVideo: Bool { settings.format == .mp4 }
+    private var isXML: Bool { settings.format == .fcpxml }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -120,9 +122,15 @@ struct ExportSheet: View {
                 }
             }
             row("格式") {
-                SheetMenu(label: isVideo ? "MP4 视频" : "WAV 音频", symbol: isVideo ? "film" : "waveform", height: h) {
+                let label = isVideo ? "MP4 视频" : isXML ? "FCPXML 时间线" : "WAV 音频"
+                let symbol = isVideo ? "film" : isXML ? "chevron.left.forwardslash.chevron.right" : "waveform"
+                SheetMenu(label: label, symbol: symbol, height: h) {
                     Button("MP4 视频") { settings.format = .mp4 }
                     Button("WAV 音频") { settings.format = .wav }
+                    if fcpxmlEnabled {
+                        Divider()
+                        Button("FCPXML 时间线") { settings.format = .fcpxml }
+                    }
                 }
             }
             if isVideo {
@@ -166,19 +174,27 @@ struct ExportSheet: View {
                 }
             }
             // Whether there's sound, and how loud: one menu ("No audio" only for video; a WAV is its sound).
-            row("音频") {
-                SheetMenu(label: isVideo && !settings.includeAudio ? "无音频" : Self.loudnessLabel(settings.loudness), height: h) {
-                    if isVideo {
-                        Button("无音频") { settings.includeAudio = false }
-                        Divider()
-                    }
-                    ForEach(Self.loudnessTargets, id: \.0) { item in
-                        Button(item.0) {
-                            settings.includeAudio = true
-                            settings.loudness = item.1
+            if !isXML {
+                row("音频") {
+                    SheetMenu(label: isVideo && !settings.includeAudio ? "无音频" : Self.loudnessLabel(settings.loudness), height: h) {
+                        if isVideo {
+                            Button("无音频") { settings.includeAudio = false }
+                            Divider()
+                        }
+                        ForEach(Self.loudnessTargets, id: \.0) { item in
+                            Button(item.0) {
+                                settings.includeAudio = true
+                                settings.loudness = item.1
+                            }
                         }
                     }
                 }
+            } else {
+                Text("适用于 Final Cut Pro 和 DaVinci Resolve，直接引用磁盘中的原始媒体文件而不进行重新渲染。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(SheetStyle.label)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 4)
             }
         }
     }
@@ -200,43 +216,108 @@ struct ExportSheet: View {
         let size = settings.renderSize(for: p)
         let w = Self.previewWidth
         return VStack(alignment: .leading, spacing: 12) {
-            PreviewPlayerBox(player: player, showsVideo: isVideo, projectAspect: p.aspect,
-                             crop: isVideo && settings.crops(p) ? settings.renderSize(for: p) : nil,
-                             reframe: $settings.reframe)
-                .frame(width: w, height: (w * 9 / 16).rounded())
-                // Exported bigger than the sequence: said so, since it's upscaled (sharpened as it's enlarged), not stretched.
-                .overlay(alignment: .topLeading) {
-                    if isVideo, Upscaler.shared.available, max(size.width, size.height) > CGFloat(max(p.width, p.height)) + 1 {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 9.5, weight: .semibold))
-                            Text("由 \(min(p.width, p.height))p 超分放大").font(.system(size: 11, weight: .medium))
+            if isXML {
+                xmlSummaryBox(for: settings.output(p))
+                    .frame(width: w, height: (w * 9 / 16).rounded())
+            } else {
+                PreviewPlayerBox(player: player, showsVideo: isVideo, projectAspect: p.aspect,
+                                 crop: isVideo && settings.crops(p) ? settings.renderSize(for: p) : nil,
+                                 reframe: $settings.reframe)
+                    .frame(width: w, height: (w * 9 / 16).rounded())
+                    // Exported bigger than the sequence: said so, since it's upscaled (sharpened as it's enlarged), not stretched.
+                    .overlay(alignment: .topLeading) {
+                        if isVideo, Upscaler.shared.available, max(size.width, size.height) > CGFloat(max(p.width, p.height)) + 1 {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 9.5, weight: .semibold))
+                                Text("由 \(min(p.width, p.height))p 超分放大").font(.system(size: 11, weight: .medium))
+                            }
+                            .foregroundStyle(Color(hex: 0xF2F2F0))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.black.opacity(0.55)))
+                            .padding(8)
+                            .allowsHitTesting(false)
                         }
-                        .foregroundStyle(Color(hex: 0xF2F2F0))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.black.opacity(0.55)))
-                        .padding(8)
-                        .allowsHitTesting(false)
                     }
-                }
+            }
 
             // Spread edge to edge under the preview: first item flush left, last flush right.
             HStack(spacing: 0) {
-                if isVideo {
+                if isXML {
+                    let out = settings.output(p)
+                    stat("chevron.left.forwardslash.chevron.right", "FCPXML 1.10")
+                    Spacer(minLength: 8)
+                    statDivider
+                    Spacer(minLength: 8)
+                    stat(nil, "\(out.width) × \(out.height) · \(InspectorView.fpsLabel(out.fps))")
+                    Spacer(minLength: 8)
+                    statDivider
+                    Spacer(minLength: 8)
+                    stat("doc", "\(out.clips.count) 个片段")
+                } else if isVideo {
                     stat("display", "\(Int(size.width)) × \(Int(size.height))")
                     Spacer(minLength: 8)
                     statDivider
                     Spacer(minLength: 8)
                     stat(nil, InspectorView.fpsLabel(p.fps))
+                    Spacer(minLength: 8)
+                    statDivider
+                    Spacer(minLength: 8)
+                    stat("doc", estimatedSize)
                 } else {
                     stat("waveform", "48 kHz · 24-bit")
+                    Spacer(minLength: 8)
+                    statDivider
+                    Spacer(minLength: 8)
+                    stat("doc", estimatedSize)
                 }
-                Spacer(minLength: 8)
-                statDivider
-                Spacer(minLength: 8)
-                stat("doc", estimatedSize)
             }
             .padding(.horizontal, 4)
+        }
+    }
+
+    private func xmlSummaryBox(for p: Project) -> some View {
+        let vClips = p.clips.filter { $0.kind != .audio }.count
+        let aClips = p.clips.filter { $0.kind == .audio }.count
+        let markers = p.markers?.count ?? 0
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("FCPXML 1.10 时间线")
+                    .font(.system(size: 10, weight: .semibold))
+                    .kerning(1.1)
+                    .foregroundStyle(SheetStyle.label)
+                Spacer()
+                Text(RangeReadout.length(p.duration))
+                    .font(Theme.mono(11))
+                    .foregroundStyle(SheetStyle.label)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                xmlSummaryLine("film", "\(p.videoTracks.count) 条视频轨道 · \(vClips) 个片段")
+                xmlSummaryLine("waveform", "\(p.audioTracks.count) 条音频轨道 · \(aClips) 个片段")
+                xmlSummaryLine("slider.horizontal.3", "剪辑点、变换、速度、叠化、音频电平\(markers > 0 ? "、\(markers) 个标记" : "")")
+            }
+            Spacer(minLength: 0)
+            Text("Editroom 专属效果（调色、人声隔离、变速曲线）不会随 XML 一起导出。")
+                .font(.system(size: 10.5))
+                .foregroundStyle(SheetStyle.label.opacity(0.8))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: SheetStyle.radius, style: .continuous).fill(SheetStyle.field))
+        .overlay(RoundedRectangle(cornerRadius: SheetStyle.radius, style: .continuous).strokeBorder(SheetStyle.fieldStroke, lineWidth: 1))
+    }
+
+    private func xmlSummaryLine(_ symbol: String, _ text: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+                .font(.system(size: 11))
+                .foregroundStyle(SheetStyle.label)
+                .frame(width: 14)
+            Text(text)
+                .font(.system(size: 11.5))
+                .foregroundStyle(SheetStyle.text)
+                .lineLimit(2)
         }
     }
 
@@ -278,6 +359,7 @@ struct ExportSheet: View {
                 ?? FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first ?? folder
         }
         model.pause()
+        if !fcpxmlEnabled && settings.format == .fcpxml { settings.format = .mp4 }
         settings.rangeOnly = model.project.playRange != nil
         player.load(model, project: settings.output(model.project))
         if CommandLine.arguments.contains("--export-vertical") { settings.shape = .vertical; settings.reframe = CGPoint(x: 0.3, y: 0.5) }
@@ -319,6 +401,10 @@ struct ExportSheet: View {
         let p = model.project
         if settings.format == .wav && !p.clips.contains(where: { $0.kind == .audio }) {
             failure = "时间线上没有音频。"
+            return
+        }
+        if settings.format == .fcpxml && p.clips.isEmpty {
+            failure = "时间线上没有任何片段。"
             return
         }
         model.setExportTarget(name: clean, directory: folder.path)

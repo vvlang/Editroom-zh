@@ -105,7 +105,7 @@ struct KeyCombo: Codable, Hashable {
 /// Everything that has a keyboard shortcut.
 enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
     case new, open, save, saveAs, importMedia, export
-    case newTab, closeTab, previousTab, nextTab
+    case closeTab, previousTab, nextTab
     case undo, redo
     case playPause, stepBack, stepForward, previousEdit, nextEdit, goToStart, goToEnd, loop, fullScreenViewer
     case selectTool, cutTool
@@ -123,8 +123,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         case .saveAs: "存储为…"
         case .importMedia: "导入媒体…"
         case .export: "导出…"
-        case .newTab: "新建标签页"
-        case .closeTab: "关闭标签页"
+        case .closeTab: "关闭"
         case .previousTab: "显示上一个标签页"
         case .nextTab: "显示下一个标签页"
         case .undo: "撤销"
@@ -177,7 +176,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
     var group: Group {
         switch self {
         case .new, .open, .save, .saveAs, .importMedia, .export: .file
-        case .newTab, .closeTab, .previousTab, .nextTab: .tabs
+        case .closeTab, .previousTab, .nextTab: .tabs
         case .undo, .redo: .edit
         case .playPause, .stepBack, .stepForward, .previousEdit, .nextEdit, .goToStart, .goToEnd, .loop, .fullScreenViewer: .playback
         case .selectTool, .cutTool: .tools
@@ -198,13 +197,13 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
 
     var defaults: [KeyCombo] {
         switch self {
-        case .new: [.cmd("n")]
+        // A new project opens in a tab of its own: ⌘T too, as for a new tab in Safari.
+        case .new: [.cmd("n"), .cmd("t")]
         case .open: [.cmd("o")]
         case .save: [.cmd("s")]
         case .saveAs: [.cmd("s", shift: true)]
         case .importMedia: [.cmd("i")]
         case .export: [.cmd("e")]
-        case .newTab: [.cmd("t")]
         case .closeTab: [.cmd("w")]
         case .previousTab: [.cmd("[", shift: true)]
         case .nextTab: [.cmd("]", shift: true)]
@@ -230,15 +229,15 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         // As in Final Cut (Paste Attributes); Copy and Paste Grade have no shortcut unless one's set.
         case .copyProperties: [.cmd("c", option: true)]
         case .pasteProperties: [.cmd("v", option: true)]
-        case .copyGrade: []
-        case .pasteGrade: []
+        case .copyGrade: [.cmd("c", shift: true)]
+        case .pasteGrade: [.cmd("v", shift: true)]
         case .delete: [KeyCombo("delete"), KeyCombo("forwardDelete")]
         case .rippleDelete: [KeyCombo("delete", shift: true), KeyCombo("forwardDelete", shift: true)]
         case .rippleTrimStart: [KeyCombo("q")]
         case .rippleTrimEnd: [KeyCombo("w")]
         // As in Final Cut Pro (Reveal in Browser).
         case .revealInMedia: [KeyCombo("f", shift: true)]
-        // ⌃T, as in Final Cut Pro (⌘T is New Tab).
+        // ⌃T, as in Final Cut Pro (⌘T is New).
         case .addText: [KeyCombo("t", control: true)]
         case .addMarker: [KeyCombo("m")]
         case .setIn: [KeyCombo("i")]
@@ -278,9 +277,10 @@ final class ShortcutStore: ObservableObject {
     /// For the action's menu item: its first shortcut.
     func menu(_ a: ShortcutAction) -> KeyboardShortcut? {
         guard let c = combos(a).first else { return nil }
-        // Plain Delete, Space, arrows and the like stay with the editor window (KeyCommands): as a menu
-        // shortcut, ⌫ in Settings or a sheet would delete clips.
-        if !c.command, !c.control, !c.option, c.key.count > 1 { return nil }
+        // Space, arrows and the like stay with the editor window (KeyCommands). Delete and Ripple Delete show theirs (⌫,
+        // ⇧⌫), so people can find them: typed in a text field, or in Settings or a sheet, those go to it, not the menu
+        // (ContentView's key handling), so they never delete clips from there.
+        if !c.command, !c.control, !c.option, c.key.count > 1, a != .delete, a != .rippleDelete { return nil }
         return c.keyboardShortcut
     }
 

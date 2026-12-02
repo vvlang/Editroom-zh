@@ -221,6 +221,6 @@ private struct NewTabButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("新建标签页 (\(ShortcutStore.shared.combos(.newTab).first?.display ?? "⌘T"))")
+        .help("新建标签页 (\(ShortcutStore.shared.combos(.new).first?.display ?? "⌘N"))")
     }
 }

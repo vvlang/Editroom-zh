@@ -8,7 +8,8 @@ enum ClipEffects {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var keyTables: [ChromaKey: Data] = [:]
     nonisolated(unsafe) private static var masks: [MaskKey: CIImage] = [:]
-    private static let maskContext = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull()])
+    /// Shares the Metal-backed unmanaged CIContext from `TimelineCompositor` to avoid duplicate GPU caches.
+    private static var maskContext: CIContext { TimelineCompositor.context }
 
     private struct MaskKey: Hashable {
         let mask: ClipMask
@@ -46,7 +47,8 @@ enum ClipEffects {
                     if let hs { c = adjust(c, hs) }
                     if let lv {
                         let lo = lv.black / 255, hi = max(lo + 1 / 255, lv.white / 255)
-                        func level(_ v: Double) -> Double { min(1, max(0, (v - lo) / (hi - lo))) }
+                        let power = 1 / lv.gamma
+                        func level(_ v: Double) -> Double { pow(min(1, max(0, (v - lo) / (hi - lo))), power) }
                         c = (level(c.0), level(c.1), level(c.2))
                     }
                     let i = ((b * n + g) * n + r) * 4
@@ -249,7 +251,18 @@ enum ClipEffects {
             kCIInputBackgroundImageKey: CIImage.empty(),
             kCIInputMaskImageKey: image,
         ])
-        if shadow.blur > 0 { shade = shade.applyingGaussianBlur(sigma: shadow.blur * k / 2) }
+        let sigma = shadow.blur * k / 2
+        if sigma > 0 {
+            // Downscale large soft blurs on the GPU (4x-16x fewer pixels) and scale back up — visually identical.
+            let ds: CGFloat = sigma > 8 ? 0.25 : (sigma > 3 ? 0.5 : 1)
+            if ds < 1 {
+                shade = shade.transformed(by: CGAffineTransform(scaleX: ds, y: ds))
+                    .applyingGaussianBlur(sigma: sigma * ds)
+                    .transformed(by: CGAffineTransform(scaleX: 1 / ds, y: 1 / ds))
+            } else {
+                shade = shade.applyingGaussianBlur(sigma: sigma)
+            }
+        }
         shade = shade.transformed(by: CGAffineTransform(translationX: 0, y: -shadow.distance * k))
         return image.composited(over: shade)
     }

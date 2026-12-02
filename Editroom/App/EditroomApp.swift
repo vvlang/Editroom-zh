@@ -251,7 +251,6 @@ struct EditroomApp: App {
             }
             CommandGroup(replacing: .newItem) {
                 Button("新建") { model.newProject() }.keyboardShortcut(keys.menu(.new))
-                Button("新建标签页") { workspace.newTab() }.keyboardShortcut(keys.menu(.newTab))
                 Button("打开…") { model.openProject() }.keyboardShortcut(keys.menu(.open))
                 Menu("打开最近使用") {
                     ForEach(model.recentProjects, id: \.self) { url in
@@ -262,13 +261,14 @@ struct EditroomApp: App {
                         .disabled(model.recentProjects.isEmpty)
                 }
                 Divider()
-                // Always on: with Settings in front it closes Settings.
-                Button("关闭标签页") { workspace.closeActive() }.keyboardShortcut(keys.menu(.closeTab))
                 Button("存储") { model.save() }.keyboardShortcut(keys.menu(.save))
                 Button("存储为…") { model.saveAs() }.keyboardShortcut(keys.menu(.saveAs))
                 Divider()
                 Button("导入媒体…") { model.showImportPanel() }.keyboardShortcut(keys.menu(.importMedia))
                 Button("导出…") { model.showExport = true }.keyboardShortcut(keys.menu(.export))
+                Divider()
+                // Always on: with Settings in front it closes Settings.
+                Button("关闭") { workspace.closeActive() }.keyboardShortcut(keys.menu(.closeTab))
             }
             CommandGroup(replacing: .undoRedo) {
                 Button("撤销") { model.undo() }.keyboardShortcut(keys.menu(.undo))
