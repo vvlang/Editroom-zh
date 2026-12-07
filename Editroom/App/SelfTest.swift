@@ -567,6 +567,47 @@ enum SelfTest {
                        pass ? "OK" : "FAIL", "\(made)", "\(whole)", "\(inTime)", quieter, speechKept, Date().timeIntervalSince(started), length))
             ok = ok && pass
         }
+        // Add Captions with some picked clips captioned and some not: the menu offers Add, and adds the missing ones;
+        // once all have them it offers Remove.
+        if let video = project.assets.first(where: { $0.kind == .video && $0.hasAudio }) {
+            var p = Project()
+            p.assets = [video]
+            let a1 = p.audioTracks[0].id
+            var one = Clip(trackID: a1, kind: .audio, assetID: video.id, start: 0, duration: 1)
+            var two = Clip(trackID: a1, kind: .audio, assetID: video.id, start: 1, duration: 1)
+            let three = Clip(trackID: a1, kind: .audio, assetID: video.id, start: 2, duration: 1)
+            one.captioned = true; two.captioned = true
+            p.clips = [one, two, three]
+            let m = EditorModel()
+            m.load(p, url: nil)
+            m.selection = [one.id, two.id, three.id]
+            let offersAdd = m.captionsMenuTitle == "Add Captions"
+            m.captionsFromMenu()
+            let filled = m.project.clip(three.id)?.captioned == true && m.project.clip(one.id)?.captioned == true
+            let offersRemove = m.captionsMenuTitle == "Remove Captions"
+            let pass = offersAdd && filled && offersRemove
+            log("CAPTIONS MIXED \(pass ? "OK" : "FAIL") offersAdd=\(offersAdd) filled=\(filled) thenRemove=\(offersRemove)")
+            ok = ok && pass
+        }
+        // Locking a track lets go of its picked clips (the inspector can't change them then); a linked clip on another
+        // track stays picked, and unlocking doesn't pick anything again.
+        do {
+            var p = Project()
+            let v1 = p.videoTracks[0].id, a1 = p.audioTracks[0].id, link = UUID()
+            let v = Clip(trackID: v1, kind: .video, assetID: UUID(), start: 0, duration: 2, linkID: link)
+            let a = Clip(trackID: a1, kind: .audio, assetID: v.assetID, start: 0, duration: 2, linkID: link)
+            p.clips = [v, a]
+            let m = EditorModel()
+            m.load(p, url: nil)
+            m.selection = [v.id, a.id]
+            m.mutate { $0.updateTrack(v1) { $0.locked = true } }
+            let dropped = m.selection == [a.id]
+            m.undo()
+            let still = m.selection == [a.id]
+            let pass = dropped && still
+            log("LOCK DESELECTS \(pass ? "OK" : "FAIL") dropped=\(dropped) unlockKeeps=\(still)")
+            ok = ok && pass
+        }
         // Levels' midtones, as Photoshop's middle value: 2 lifts a mid grey (x^(1/2)), black and white stay; the middle
         // line sits where the input that comes out mid-grey is, and dragging it there gives the value back; projects
         // from before it read as 1.
@@ -716,6 +757,32 @@ enum SelfTest {
                 log("RAMP DEBUG v=\(rv.start)+\(rv.duration) a=\(ra.start)+\(ra.duration) after=\(p.clip(after.id)!.start) halves=\(halves.map { [$0.start, $0.duration, $0.sourceStart, $0.sourceLength] }) mid=\(mid) src(mid)=\(rv.sourceTime(at: mid))")
             }
             log("RAMP \(pass ? "OK" : "FAIL") footage=\(footage) length=\(String(format: "%.2f", rv.duration)) together=\(together) trips=\(trips) ends=\(ends) split=\(split) mirrored=\(mirrored) flat=\(flat) middle=\(middle) (\(String(format: "%.2f", mc.duration))s) export=\(exported) lasts=\(lasts) (\(String(format: "%.2f", seconds)) of \(String(format: "%.2f", p.duration)))")
+            ok = ok && pass
+        }
+        // Pitch at another speed: a steady speed up to double uses the time-domain method on a composition track of its
+        // own; a ramp or anything faster uses the spectral one, on the track that sound at normal speed is on.
+        do {
+            var p = Project()
+            p.assets = project.assets
+            let au = p.audioTracks[0].id
+            let plain = Clip(trackID: au, kind: .audio, assetID: video.id, start: 0, duration: 1)
+            let fast = Clip(trackID: au, kind: .audio, assetID: video.id, start: 1, duration: 1, sourceStart: 1, speed: 2)
+            let ramped = Clip(trackID: au, kind: .audio, assetID: video.id, start: 2, duration: 2, sourceStart: 3)
+            p.clips = [plain, fast, ramped]
+            p.setRamp(ids: [ramped.id], speed: 4, points: (0, 0.25, 0.75, 1), start: 1, end: 1)
+            func methods(_ p: Project) -> [AVAudioTimePitchAlgorithm?] {
+                let built = CompositionBuilder.build(project: p, media: media, renderSize: CGSize(width: 16, height: 16), includeVideo: false, includeAudio: true)
+                return (built?.audioTracks[au] ?? []).map { id in built?.audioMix?.inputParameters.first { $0.trackID == id }?.audioTimePitchAlgorithm }
+            }
+            var steady = p, ramp = p, normal = p, faster = p
+            steady.clips.removeAll { $0.id == ramped.id }
+            ramp.clips.removeAll { $0.id == fast.id }
+            normal.clips = [plain]
+            faster.clips = [plain, Clip(trackID: au, kind: .audio, assetID: video.id, start: 1, duration: 1, sourceStart: 1, speed: 3)]
+            let both = methods(p), one = methods(steady), other = methods(ramp), none = methods(normal), quick = methods(faster)
+            let pass = both == [.spectral, .timeDomain] && one == [nil, .timeDomain] && other == [.spectral] && none == [nil] && quick == [.spectral]
+            let names = [both, one, other, none, quick].map { $0.map { $0?.rawValue ?? "none" } }
+            log("SPEED PITCH \(pass ? "OK" : "FAIL") both=\(names[0]) steady=\(names[1]) ramp=\(names[2]) normal=\(names[3]) faster=\(names[4])")
             ok = ok && pass
         }
         // Zoom/scroll limits: whatever is asked for, the state must stay inside the bars and be stable.
@@ -926,10 +993,11 @@ enum SelfTest {
             log("STICKY \(pulled && grew && sped ? "OK" : "FAIL") pulled=\(pulled) grew=\(grew) speed=\(sped)")
             ok = ok && pulled && grew && sped
         }
-        // Tracks: old files without solo/lock still open; solo silences the others; locked clips are left out.
+        // Tracks: old files without solo/lock or a name still open; solo silences the others; locked clips are left
+        // out; a name loses the spaces round it, is kept by saving, and a blank one unnames the track.
         do {
             let old = #"{"id":"6F1D8C64-1B2E-4C38-9A6E-0B9C1F6A1B2C","kind":"audio","hidden":false,"muted":false,"gainDB":0}"#
-            let decoded = (try? JSONDecoder().decode(Track.self, from: Data(old.utf8))).map { !$0.solo && !$0.locked } ?? false
+            let decoded = (try? JSONDecoder().decode(Track.self, from: Data(old.utf8))).map { !$0.solo && !$0.locked && $0.name == nil } ?? false
             var p = Project()
             p.audioTracks[1].solo = true
             let solo = !p.isAudible(p.audioTracks[0]) && p.isAudible(p.audioTracks[1])
@@ -938,8 +1006,14 @@ enum SelfTest {
             let b = Clip(trackID: p.videoTracks[1].id, kind: .solid, start: 0, duration: 1)
             p.clips = [a, b]
             let lock = p.unlocked([a.id, b.id]) == [b.id]
-            log("TRACKS \(decoded && solo && lock ? "OK" : "FAIL") decode=\(decoded) solo=\(solo) lock=\(lock)")
-            ok = ok && decoded && solo && lock
+            var music = Track(kind: .audio)
+            music.rename(" Music ")
+            var blank = music
+            blank.rename("  ")
+            let names = music.name == "Music" && blank.name == nil
+                && (try? JSONDecoder().decode(Track.self, from: JSONEncoder().encode(music)))?.name == "Music"
+            log("TRACKS \(decoded && solo && lock && names ? "OK" : "FAIL") decode=\(decoded) solo=\(solo) lock=\(lock) names=\(names)")
+            ok = ok && decoded && solo && lock && names
         }
         // Magic history: kept in the project file, newest first and each once, and undo leaves it alone.
         do {
@@ -2082,6 +2156,44 @@ enum SelfTest {
             log("TITLE STYLE \(titleOK ? "OK" : "FAIL") wider=\(wider) dark=\(darkOK) (\(dark(a)) \(dark(b)) \(dark(c))) opens=\(opens) kept=\(kept)")
             ok = ok && titleOK
         }
+        // Titles: tracking spreads the letters (negative draws them closer), and a shadow falls the way its angle
+        // points (180, the default, straight down); projects from before either still open.
+        do {
+            var plain = TextStyle(); plain.string = "Title"
+            var wide = plain; wide.tracking = 20
+            var tight = plain; tight.tracking = -10
+            let size = CGSize(width: 1920, height: 1080)
+            func width(_ s: TextStyle) -> CGFloat { TextRenderer.image(s, renderSize: size)?.extent.width ?? 0 }
+            let w = (width(plain), width(wide), width(tight))
+            let spreads = w.1 > w.0 + 20 && w.2 < w.0 - 20
+            // Which side of the letters the shadow lands: dark pixels' centre across, less the white ones'.
+            let ctx = CIContext()
+            func lean(_ s: TextStyle) -> CGFloat {
+                guard let img = TextRenderer.image(s, renderSize: size), let cg = ctx.createCGImage(img, from: img.extent),
+                      let data = cg.dataProvider?.data as Data? else { return 0 }
+                var dark = (0.0, 0.0), light = (0.0, 0.0)
+                for y in stride(from: 0, to: cg.height, by: 2) { for x in stride(from: 0, to: cg.width, by: 2) {
+                    let p = y * cg.bytesPerRow + x * 4
+                    guard data[p + 3] > 60 else { continue }
+                    let sum = Int(data[p]) + Int(data[p + 1]) + Int(data[p + 2])
+                    if sum < 120 { dark.0 += Double(x); dark.1 += 1 } else if sum > 600 { light.0 += Double(x); light.1 += 1 }
+                } }
+                guard dark.1 > 0, light.1 > 0 else { return 0 }
+                return CGFloat(dark.0 / dark.1 - light.0 / light.1)
+            }
+            var right = plain; right.shadow = TextShadow(opacity: 1, blur: 0, distance: 30, angle: 90)
+            var left = right; left.shadow?.angle = 270
+            let falls = lean(right) > 5 && lean(left) < -5
+            let r = TextShadow(distance: 10, angle: 90).offset(scale: 2), d = TextShadow(distance: 10).offset(scale: 2)
+            let offsets = abs(r.width - 20) < 0.001 && abs(r.height) < 0.001 && d == CGSize(width: 0, height: -20)
+            let old = try? JSONDecoder().decode(TextStyle.self, from: Data(#"{"string":"Hi","fontName":"","bold":true,"size":110,"color":{"r":1,"g":1,"b":1,"a":1},"x":0.5,"y":0.5,"shadow":{"on":true,"color":{"r":0,"g":0,"b":0,"a":1},"opacity":0.6,"blur":14,"distance":5}}"#.utf8))
+            let opens = old?.string == "Hi" && old?.tracking == nil && old?.shadow != nil && old?.shadow?.angle == nil
+            wide.shadow = right.shadow
+            let kept = (try? JSONDecoder().decode(TextStyle.self, from: JSONEncoder().encode(wide))) == wide
+            let good = spreads && falls && offsets && opens && kept
+            log("TITLE TRACKING \(good ? "OK" : "FAIL") widths=\(Int(w.0))/\(Int(w.1))/\(Int(w.2)) falls=\(falls) (\(Int(lean(right))) \(Int(lean(left)))) offsets=\(offsets) opens=\(opens) kept=\(kept)")
+            ok = ok && good
+        }
         // @folder: a folder in Media, with the folders inside it; two folders of the same name are told apart by
         // their path; Magic and the AI apps are told exactly which files it holds.
         do {
@@ -2667,9 +2779,32 @@ enum SelfTest {
                 checks["title"] = title.map { $0.text.string == "Hello" && $0.text.size == 80 && $0.text.color.r == 1 && $0.text.color.g == 0 && $0.text.x == 0.3 && !$0.text.bold } ?? false
                 checks["bad_font"] = badFont != nil
                 if checks["title"] != true, let tt = title { log("MCP MORE title: \(tt.text.string) size \(tt.text.size) colour \(MCPTools.hex(tt.text.color)) x \(tt.text.x) bold \(tt.text.bold)") }
+                // Tracking and the shadow's angle, set and read back.
+                _ = await call("set_title_style", ["clip_id": t, "tracking": -3.0, "shadow_angle": 135.0])
+                let (shown, _) = await call("get_project", [:])
+                let style = ((shown as? [String: Any])?["clips"] as? [[String: Any]])?.first { $0["id"] as? String == t }?["style"] as? [String: Any]
+                let shownShadow = style?["shadow"] as? [String: Any]
+                checks["title_tracking"] = (UUID(uuidString: t).flatMap { m.project.clip($0) }.map {
+                    $0.text.tracking == -3 && $0.text.showsShadow && $0.text.shadow?.angle == 135 } ?? false)
+                    && style?["tracking"] as? Double == -3 && shownShadow?["on"] as? Bool == true && shownShadow?["angle"] as? Double == 135
                 let s = id(await call("add_solid", ["color": "#112233", "start": 5.0, "duration": 1.0]).0)
                 _ = await call("set_solid_color", ["clip_id": s, "color": "#445566"])
                 checks["solid"] = UUID(uuidString: s).flatMap { m.project.clip($0) }.map { $0.kind == .solid && MCPTools.hex($0.color) == "#445566" } ?? false
+                // A title can be as short as one frame; several titles restyle in one call, as one undo step,
+                // and a list with something that isn't a title changes nothing.
+                let t2 = id(await call("add_title", ["text": "Bye", "start": 2.0, "duration": 0.01]).0)
+                func sizeOf(_ title: String) -> Double? { UUID(uuidString: title).flatMap { m.project.clip($0) }?.text.size }
+                checks["short_title"] = UUID(uuidString: t2).flatMap { m.project.clip($0) }.map { abs($0.duration - 1 / m.project.fps) < 0.001 } ?? false
+                let before = (sizeOf(t), sizeOf(t2))
+                let (_, notTitle) = await call("set_title_style", ["clip_ids": [t, a], "size": 60.0])
+                let refusedMixed = notTitle != nil && sizeOf(t) == before.0
+                let (_, batchErr) = await call("set_title_style", ["clip_ids": [t, t2], "size": 60.0, "color": "#00FF00"])
+                let both = batchErr == nil && sizeOf(t) == 60 && sizeOf(t2) == 60
+                m.undo()
+                let undone = sizeOf(t) == before.0 && sizeOf(t2) == before.1
+                m.redo()
+                checks["title_batch"] = refusedMixed && both && undone && sizeOf(t) == 60 && sizeOf(t2) == 60
+                if checks["title_batch"] != true { log("MCP MORE title_batch: mixed=\(refusedMixed) both=\(both) undone=\(undone) error=\(batchErr ?? "-")") }
                 // Captions from the clip's speech, styled; then the track taken away.
                 let (_, capErr) = await call("set_captions", ["clip_ids": [a], "size": 80.0, "highlight": false])
                 checks["captions"] = capErr == nil && m.project.captions?.style.size == 80 && m.project.captions?.style.highlight == false
@@ -2691,6 +2826,13 @@ enum SelfTest {
                 // Track switches.
                 _ = await call("set_track", ["track": "A1", "muted": true, "gain_db": -3.0])
                 checks["track"] = m.project.audioTracks.first.map { $0.muted && $0.gainDB == -3 } ?? false
+                // A track's label: trimmed, listed by get_project, and an empty one clears it, leaving its switches be.
+                _ = await call("set_track", ["track": "A1", "label": " Music "])
+                let (listed, _) = await call("get_project", [:])
+                let a1 = ((listed as? [String: Any])?["tracks"] as? [[String: Any]])?.first { $0["name"] as? String == "A1" }
+                let named = m.project.audioTracks.first?.name == "Music" && a1?["label"] as? String == "Music"
+                _ = await call("set_track", ["track": "A1", "label": ""])
+                checks["track_label"] = named && m.project.audioTracks.first.map { $0.name == nil && $0.muted && $0.gainDB == -3 } ?? false
                 // Search: nothing shows a made-up word; asking for nothing is an error.
                 let (found, _) = await call("search_media", ["shows": "zzqqxx"])
                 let (_, empty) = await call("search_media", [:])
@@ -2860,7 +3002,12 @@ enum SelfTest {
                     && server?["type"] as? String == "binary" && (manifest["tools"] as? [Any])?.count == MCPTools.definitions.count
                     && script.contains("--mcp") && fm.isExecutableFile(atPath: launcher.path)
                     && fm.fileExists(atPath: out.appendingPathComponent("icon.png").path)
-                // The launcher really reaches the server (which answers on this thread, so wait elsewhere).
+                // The launcher really reaches the server (which answers on this thread, so wait elsewhere). With Claude
+                // switched off on this Mac (Settings > Magic) the server rightly says it's disconnected, so Claude is on for
+                // this one check and back as it was after.
+                let claudeWasOff = AgentConnect.shared.claudeAppOff
+                AgentConnect.shared.claudeAppOff = false
+                defer { AgentConnect.shared.claudeAppOff = claudeWasOff }
                 MCPServer.shared.start()
                 try? await Task.sleep(nanoseconds: 300_000_000)
                 let path = launcher.path
@@ -3281,8 +3428,9 @@ enum SelfTest {
             let persisted = reloaded.combos(.snapping) == [KeyCombo("p")]
             reloaded.resetAll()
             let resetOK = ShortcutStore().combos(.snapping) == ShortcutAction.snapping.defaults
-            // Menus never get plain Delete (it would delete clips from Settings or a sheet).
-            let menuOK = reloaded.menu(.delete) == nil && reloaded.menu(.save) != nil
+            // Delete shows ⌫ in the Clip menu, and as a plain key it's one the editor hands to a text field, Settings or a
+            // sheet instead of the menu, so it never deletes clips from there.
+            let menuOK = reloaded.menu(.delete) != nil && reloaded.isTypedMenuKey(KeyCombo("delete")) && reloaded.menu(.save) != nil
             let good = findOK && moved && stealOK && persisted && resetOK && menuOK
             log("SHORTCUTS \(good ? "OK" : "FAIL") find=\(findOK) move=\(moved) steal=\(stealOK) saved=\(persisted) reset=\(resetOK) menu=\(menuOK)")
             ok = ok && good
@@ -3367,8 +3515,42 @@ enum SelfTest {
                 && longer.flatMap(\.words).count == 7
             p.setCaptionText(blocks[1], to: "we made it")
             let back = CaptionLayout.blocks(p, transcript: heard).last?.text == "we made it" && kept
-            let good = picksSound && phrases && placed && follows && fixed && drawn && removed && trackGoes && afresh && fewer && back
-            log("CAPTIONS \(good ? "OK" : "FAIL") sound=\(picksSound) phrases=\(phrases) \(texts) placed=\(placed) follows=\(follows) \(moved.map { String(format: "%.3f", $0.start) }) fixed=\(fixed) drawn=\(drawn) removed=\(removed) trackGoes=\(trackGoes) afresh=\(afresh) typing=\(fewer)/\(back)")
+            // Add Captions on what's picked. A recording that's the only clip in the cut, picked: captioned. With someone
+            // on camera too, picking everything means the talking and not the song, and picking the song means the song.
+            // Nothing picked and nobody talking is nothing, and a locked track is left alone.
+            var picks = false
+            do {
+                let song = MediaAsset(path: "/tmp/song.m4a", name: "Song", kind: .audio, duration: 60, width: 0, height: 0, fps: 0, hasAudio: true)
+                var q = Project()
+                q.assets = [video, song]
+                let music = Clip(trackID: q.audioTracks[0].id, kind: .audio, assetID: song.id, start: 0, duration: 8)
+                var tv = Clip(trackID: q.videoTracks[0].id, kind: .video, assetID: video.id, start: 8, duration: 3)
+                var ta = Clip(trackID: q.audioTracks[0].id, kind: .audio, assetID: video.id, start: 8, duration: 3)
+                tv.linkID = UUID()
+                ta.linkID = tv.linkID
+                // What Add Captions captions in this cut with these clips picked.
+                func captioned(_ cut: Project, picking: Set<UUID>) -> Set<UUID> {
+                    let m = EditorModel()
+                    m.load(cut, url: nil)
+                    m.selection = picking
+                    let n = m.addCaptions()
+                    let ids = Set(m.project.clips.filter { $0.captioned == true }.map(\.id))
+                    return n == ids.count && (m.project.captions != nil) == (n > 0) ? ids : [UUID()]
+                }
+                q.clips = [music]
+                let alone = captioned(q, picking: [music.id]) == [music.id]
+                let none = captioned(q, picking: []).isEmpty
+                var held = q
+                held.audioTracks[0].locked = true
+                let locked = captioned(held, picking: [music.id]).isEmpty
+                q.clips = [music, tv, ta]
+                let all = captioned(q, picking: [music.id, tv.id, ta.id]) == [ta.id] && captioned(q, picking: []) == [ta.id]
+                let one = captioned(q, picking: [music.id]) == [music.id]
+                picks = alone && none && locked && all && one
+                if !picks { log("CAPTIONS picks alone=\(alone) none=\(none) locked=\(locked) all=\(all) one=\(one)") }
+            }
+            let good = picksSound && phrases && placed && follows && fixed && drawn && removed && trackGoes && afresh && fewer && back && picks
+            log("CAPTIONS \(good ? "OK" : "FAIL") sound=\(picksSound) phrases=\(phrases) \(texts) placed=\(placed) follows=\(follows) \(moved.map { String(format: "%.3f", $0.start) }) fixed=\(fixed) drawn=\(drawn) removed=\(removed) trackGoes=\(trackGoes) afresh=\(afresh) typing=\(fewer)/\(back) picks=\(picks)")
             ok = ok && good
         }
         log(ok ? "SELFTEST OK" : "SELFTEST FAIL")

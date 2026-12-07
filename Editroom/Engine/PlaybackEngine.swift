@@ -139,7 +139,8 @@ final class PlaybackEngine {
                 let rate = lengths.max { $0.value < $1.value }.map(\.key).flatMap { (8000...192_000).contains($0) ? $0 : nil } ?? 48000
                 let laneSig = Self.trackAudioSignature(track: t, clips: tClips, project: project, media: media,
                                                        ducking: ducking, hasTransitions: hasTransitions)
-                lanes[t.id] = AudioStream.LaneConfig(tracks: compTracks, rate: rate, needsSpectral: needsSpectral, signature: laneSig)
+                lanes[t.id] = AudioStream.LaneConfig(tracks: compTracks, rate: rate, needsSpectral: needsSpectral,
+                                                     signature: laneSig, clipBoost: sound?.audioTrackBoosts[t.id] ?? 1)
             }
             hasAudio = sound?.hasAudio == true
             audio.load(hasAudio ? sound?.composition : nil, mix: sound?.audioMix, duration: total, tracks: lanes)
@@ -180,7 +181,7 @@ final class PlaybackEngine {
         // Fingerprint BEFORE building video so mute/solo/lock/audio-only/marker edits skip rebuilding and never
         // reassign `item.videoComposition` on an actively playing player (which would flush the compositor).
         let newVideoKey = Self.videoFingerprint(project: project, media: media, total: total)
-        if newVideoKey == videoKey, player.currentItem != nil {
+        if newVideoKey == videoKey, let item = player.currentItem, item.status != .failed {
             duration = total
             return
         }
@@ -223,7 +224,11 @@ final class PlaybackEngine {
             if spareSignature == signature, let s = spare.currentItem {
                 s.videoComposition = built.videoComposition
             }
-            if !isPlaying && shouldRefresh && !scrubActive { refresh(at: time) }
+            if !isPlaying && shouldRefresh && (!scrubActive || releaseScrubOnSeek) {
+                // A tweak (a grade, say): the frame on screen redrawn with it now, until the player's own lands.
+                if redrawShown(at: time) { releaseScrubOnSeek = true }
+                refresh(at: time)
+            }
             return
         }
 
@@ -383,15 +388,20 @@ final class PlaybackEngine {
             restorePlayerFrame = false
         }
         if isSeeking {
-            // Wait for the in-flight seek to land cleanly before starting playback rather than calling
-            // `playImmediately(atRate: 1)` (which can briefly play from the pre-seek position or cancel the seek).
-            if let overrideTime { targetTime = clamp(overrideTime) }
-            afterSeek = .startPlayback
-            if hasAudio {
-                AudioKeepAlive.shared.touch()
-                audio.prime(at: targetTime)
+            if CACurrentMediaTime() - seekStartedAt < 1.0 {
+                // Wait for the in-flight seek to land cleanly before starting playback rather than calling
+                // `playImmediately(atRate: 1)` (which can briefly play from the pre-seek position or cancel the seek).
+                if let overrideTime { targetTime = clamp(overrideTime) }
+                afterSeek = .startPlayback
+                if hasAudio {
+                    AudioKeepAlive.shared.touch()
+                    audio.prime(at: targetTime)
+                }
+                return
             }
-            return
+            // A seek that never completed (e.g. stalled/failed decoder): clear it so playback isn't wedged.
+            isSeeking = false
+            afterSeek = .none
         }
         let raw = player.currentTime().seconds
         let t = overrideTime.map { clamp($0) } ?? (raw.isFinite ? max(0, raw) : currentTime)
@@ -438,16 +448,23 @@ final class PlaybackEngine {
             // `AudioStream` schedules (still `latency + 8ms` ahead) so picture and sound start locked together
             // with zero drift and `checkSoundSync()` never has to yank the playhead backwards.
             awaitingAudioStart = true
-            audio.start(at: t, host: host) { [weak self] actualHost in
-                Task { @MainActor [weak self] in
-                    guard let self, self.playToken == token else { return }
-                    self.awaitingAudioStart = false
-                    let cur = self.player.currentTime().seconds
-                    let stillParked = cur.isFinite && abs(cur - t) <= 1.2 / max(self.fps, 1)
-                    self.scheduledStart = (t, actualHost, !stillParked)
-                    self.lastSyncCheck = CACurrentMediaTime()
-                    self.player.setRate(1, time: stillParked ? .invalid : CompositionBuilder.time(t), atHostTime: actualHost)
-                }
+            let launchVideo: @MainActor (CMTime) -> Void = { [weak self] actualHost in
+                guard let self, self.playToken == token, self.awaitingAudioStart else { return }
+                self.awaitingAudioStart = false
+                let cur = self.player.currentTime().seconds
+                let stillParked = cur.isFinite && abs(cur - t) <= 1.2 / max(self.fps, 1)
+                self.scheduledStart = (t, actualHost, !stillParked)
+                self.lastSyncCheck = CACurrentMediaTime()
+                self.player.setRate(1, time: stillParked ? .invalid : CompositionBuilder.time(t), atHostTime: actualHost)
+            }
+            audio.start(at: t, host: host) { actualHost in
+                Task { @MainActor in launchVideo(actualHost) }
+            }
+            // Safety fallback: never leave AVPlayer permanently waiting if audio startup stalls.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                guard let self, self.playToken == token, self.awaitingAudioStart else { return }
+                let nowHost = CMTimeAdd(CMClockGetTime(CMClockGetHostTimeClock()), CMTime(seconds: 0.015, preferredTimescale: 1_000_000_000))
+                launchVideo(nowHost)
             }
         }
     }
@@ -1106,6 +1123,29 @@ final class PlaybackEngine {
         // The picture belongs here now: a seek still landing somewhere else (the one a pause makes) goes on to here
         // when it lands, and its frame from the old place is kept off the viewer (see `take`).
         targetTime = clamp(t)
+        return true
+    }
+
+    /// Redraws the frame the player last showed, with the current instruction, from its pictures as they came
+    /// from the files. False when they aren't all there (another frame, or a layer added).
+    private func redrawShown(at t: Double) -> Bool {
+        guard let instruction, let last = TimelineCompositor.lastPictures else { return false }
+        let at = clamp(t) + 1e-4
+        // The frame showing at the playhead starts at or before it, less than a frame earlier.
+        guard last.time <= at + 1e-3, at - last.time < 1 / fps else { return false }
+        var pictures: [Int: CIImage] = [:]
+        for (i, layer) in instruction.layers.enumerated() where at >= layer.start && at < layer.end {
+            switch layer.source {
+            case .track, .reversed, .decoded:
+                guard let img = last.pictures[layer.clipID] else { return false }
+                pictures[i] = img
+            default: continue
+            }
+        }
+        guard !pictures.isEmpty else { return false }
+        scrubActive = true
+        scrubNext = (at, pictures, nil)
+        drawScrubFrame()
         return true
     }
 

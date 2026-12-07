@@ -15,6 +15,11 @@ struct BuiltTimeline {
     /// Each timeline audio track's composition tracks (only tracks with sound on them): one, or more where
     /// sounds overlap under a transition.
     var audioTracks: [UUID: [CMPersistentTrackID]] = [:]
+    /// Linear headroom factor (> 1) divided out of `audioMix` so positive track/clip gains aren't clamped
+    /// to 1.0 (0 dB) by `AVMutableAudioMixInputParameters`; multiplied back on float PCM in Export/Loudness.
+    var audioBoost: Float = 1
+    /// Per-track clip headroom factor (> 1) when `keepAllTracks == true` (playback), applied in `AudioStream`.
+    var audioTrackBoosts: [UUID: Float] = [:]
 }
 
 /// A tiny black movie stretched under everything so the composition always has video to drive rendering.
@@ -161,7 +166,7 @@ enum CompositionBuilder {
                         let limit = Int(max(canvas.width, canvas.height).rounded())
                         let fills = asset.height > 0 && canvas.height > 0 && abs((Double(asset.width) / Double(asset.height)) / Double(canvas.width / canvas.height) - 1) < 0.005
                         layers.append(RenderLayer(clip: clip, source: .reversed(frames, rt.orientation, limit: limit, clock: SourceClock(shown), length: length),
-                                                  cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
+                                                  cube: GradeBaker.cube(for: clip.grade, log: rt.sourceColor.isLog), color: rt.sourceColor, plan: plan,
                                                   scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown), reversedLength: length) : nil,
                                                   fillsCanvas: fills))
                     case .video where clip.assetID.flatMap { media.runtimes[$0] }.map { hdr ? !$0.sourceColor.isHDR : !$0.sourceColor.isStandard } == true:
@@ -176,7 +181,7 @@ enum CompositionBuilder {
                         let asset = project.asset(id)
                         let fills = asset.map { $0.height > 0 && canvas.height > 0 && abs((Double($0.width) / Double($0.height)) / Double(canvas.width / canvas.height) - 1) < 0.005 } ?? false
                         layers.append(RenderLayer(clip: clip, source: .decoded(frames, rt.orientation, limit: limit, clock: SourceClock(shown)),
-                                                  cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
+                                                  cube: GradeBaker.cube(for: clip.grade, log: rt.sourceColor.isLog), color: rt.sourceColor, plan: plan,
                                                   scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown)) : nil,
                                                   fillsCanvas: fills))
                     case .video:
@@ -195,7 +200,7 @@ enum CompositionBuilder {
                         hash(shown, media: media, into: &hasher)
                         let asset = project.asset(id)
                         let fills = asset.map { $0.height > 0 && canvas.height > 0 && abs((Double($0.width) / Double($0.height)) / Double(canvas.width / canvas.height) - 1) < 0.005 } ?? false
-                        layers.append(RenderLayer(clip: clip, source: .track(ct.trackID, rt.orientation), cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
+                        layers.append(RenderLayer(clip: clip, source: .track(ct.trackID, rt.orientation), cube: GradeBaker.cube(for: clip.grade, log: rt.sourceColor.isLog), color: rt.sourceColor, plan: plan,
                                                   scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown)) : nil,
                                                   fillsCanvas: fills))
                     case .image:
@@ -227,7 +232,22 @@ enum CompositionBuilder {
         // Audio
         var mixParams: [AVMutableAudioMixInputParameters] = []
         var audioTracks: [UUID: [CMPersistentTrackID]] = [:]
+        var audioBoost: Float = 1
+        var audioTrackBoosts: [UUID: Float] = [:]
         if includeAudio {
+            // `AVMutableAudioMixInputParameters` silently clamps any volume > 1.0 (0 dB) to 1.0.
+            // Pre-compute the peak linear gain so we can normalize all mix ramps into [0, 1] and
+            // restore the exact headroom factor on 32-bit float PCM during export, loudness, and playback.
+            if !keepAllTracks {
+                var peakGain = 1.0
+                for track in project.audioTracks where project.isAudible(track) {
+                    let tg = dbToLinear(track.gainDB)
+                    for clip in (clipsByTrack[track.id] ?? []) where clip.kind == .audio {
+                        peakGain = max(peakGain, tg * dbToLinear(clip.gainDB))
+                    }
+                }
+                audioBoost = Float(peakGain)
+            }
             for track in project.audioTracks where keepAllTracks || project.isAudible(track) {
                 hasher.combine(track.id)
                 let audible = keepAllTracks || project.isAudible(track)
@@ -237,6 +257,14 @@ enum CompositionBuilder {
                 // Playback (`keepAllTracks`) applies per-track gain dynamically in `AudioStream`, so dragging track
                 // gain never rebuilds the composition or restarts audio readers.
                 let trackGain = keepAllTracks ? 1.0 : (audible ? dbToLinear(track.gainDB) : 0)
+                let headroom: Float
+                if keepAllTracks {
+                    let clipPeak = clips.reduce(1.0) { max($0, dbToLinear($1.gainDB)) }
+                    headroom = Float(clipPeak)
+                    if headroom > 1.0001 { audioTrackBoosts[track.id] = headroom }
+                } else {
+                    headroom = audioBoost
+                }
                 // Ducking under another track: the level follows that track's sound.
                 let duckSpans: [(start: Double, end: Double)]? = !audible ? nil : track.duckUnder.flatMap { voice in
                     guard let v = project.audioTracks.first(where: { $0.id == voice }), project.isAudible(v) else { return nil }
@@ -280,22 +308,33 @@ enum CompositionBuilder {
                     }
                     hash(clip, media: media, into: &hasher)
                     hasher.combine(x)
-                    let gain = Float(trackGain * dbToLinear(clip.gainDB))
+                    let gain = Float(trackGain * dbToLinear(clip.gainDB)) / headroom
                     let spans = duckSpans ?? []
                     let retimed = abs(clip.speed - 1) > 1e-6 || clip.isRamped
+                    // How a sound keeps its pitch at another speed is set per composition track. A steady speed up to
+                    // double gets the time-domain method, which keeps a voice clear where the spectral one smears it.
+                    // That method re-splices everything on its track, sound at normal speed included, so those clips
+                    // get a track to themselves. A ramp is cut into many short pieces, which only the spectral method
+                    // joins cleanly, and faster than about 2.6x the time-domain one can stall an export when its track
+                    // ends before another does, so those keep the spectral one.
+                    let timeDomain = retimed && !clip.isRamped && clip.speed <= 2 + 1e-6
                     for source in sources {
                         let at = time(clip.start)
-                        if !rolls.contains(where: { $0.cursor <= at }) {
+                        let fits = { (roll: (track: AVMutableCompositionTrack, params: AVMutableAudioMixInputParameters, cursor: CMTime)) in
+                            roll.cursor <= at && (roll.params.audioTimePitchAlgorithm == .timeDomain) == timeDomain
+                        }
+                        if !rolls.contains(where: fits) {
                             guard let ct = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
                             let p = AVMutableAudioMixInputParameters(track: ct)
+                            if timeDomain { p.audioTimePitchAlgorithm = .timeDomain }
                             mixParams.append(p)
                             audioTracks[track.id, default: []].append(ct.trackID)
                             rolls.append((ct, p, .zero))
                         }
-                        guard let r = rolls.firstIndex(where: { $0.cursor <= at }),
+                        guard let r = rolls.firstIndex(where: fits),
                               insert(clip, source: source.track, range: source.range, into: rolls[r].track, cursor: &rolls[r].cursor) else { continue }
                         let p = rolls[r].params
-                        if retimed { p.audioTimePitchAlgorithm = .spectral }
+                        if retimed, !timeDomain { p.audioTimePitchAlgorithm = .spectral }
                         // Its volume is set up to its scheduled end (a crossfade's included) even where its media runs out
                         // sooner, and two ramps may never overlap on one track (AVFoundation throws, issue #22): the next
                         // sound starts on this track no earlier.
@@ -400,7 +439,8 @@ enum CompositionBuilder {
         }
 
         return BuiltTimeline(composition: comp.copy() as! AVComposition, videoComposition: vc, scrubInstruction: fullInstruction,
-                             audioMix: mix, duration: total, signature: hasher.finalize(), hasAudio: !mixParams.isEmpty, audioTracks: audioTracks)
+                             audioMix: mix, duration: total, signature: hasher.finalize(), hasAudio: !mixParams.isEmpty,
+                             audioTracks: audioTracks, audioBoost: audioBoost, audioTrackBoosts: audioTrackBoosts)
     }
 
     /// Splits the timeline into contiguous intervals whenever the set of active video composition tracks changes,
@@ -586,11 +626,15 @@ enum TextRenderer {
         let para = NSMutableParagraphStyle()
         para.alignment = .center
         let c = style.color
-        let attr = NSAttributedString(string: style.string, attributes: [
+        let attr = NSMutableAttributedString(string: style.string, attributes: [
             .font: font(style, size: pt),
             .foregroundColor: NSColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: c.a),
             .paragraphStyle: para,
         ])
+        // Space between letters, on top of the font's kerning.
+        if let tracking = style.tracking, tracking != 0 {
+            attr.addAttribute(.tracking, value: CGFloat(tracking / 100) * pt, range: NSRange(location: 0, length: attr.length))
+        }
         let opts: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
         let bounds = attr.boundingRect(with: CGSize(width: renderSize.width * 0.94, height: .greatestFiniteMagnitude), options: opts)
         // Sizes given for a 1080-pixel-tall frame, at this one's size.
@@ -613,7 +657,7 @@ enum TextRenderer {
         if let shadow {
             // One shadow for the letters and their outline together, not one for each.
             let s = shadow.color
-            ctx.setShadow(offset: CGSize(width: 0, height: -CGFloat(shadow.distance) * k), blur: CGFloat(shadow.blur) * k,
+            ctx.setShadow(offset: shadow.offset(scale: k), blur: CGFloat(shadow.blur) * k,
                           color: CGColor(srgbRed: s.r, green: s.g, blue: s.b, alpha: CGFloat(shadow.opacity)))
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
         }
@@ -640,4 +684,5 @@ enum TextRenderer {
         cache[key] = image
         return image
     }
+
 }

@@ -9,7 +9,7 @@ struct TimelinePanel: View {
             Hairline()
             HStack(spacing: 0) {
                 TrackHeaders(model: model, view: model.view)
-                    .frame(width: TimelineLayout.headerWidth)
+                    .frame(width: TimelineLayout.headerWidth(model))
                 Hairline(vertical: true)
                 VStack(spacing: 0) {
                     HStack(spacing: 0) {
@@ -239,7 +239,12 @@ private final class BarDrag {
     var length: CGFloat = 0
     var content: CGFloat = 0
     var start: CGFloat = 0
-    var mirror: CGFloat = 1
+    /// Whether the playhead was inside the viewport when a zoom drag began.
+    var playheadOnScreen = true
+    /// Screen-x of the playhead at drag start, held fixed while zooming when on-screen.
+    var playheadAnchor: CGFloat = 0
+    /// Thumb-length change per point of mouse travel while zooming with a grip.
+    var zoomScale: CGFloat = 2
     /// What sat in the middle of the timeline when a row-zoom drag began.
     var anchor: (fixed: CGFloat, rows: CGFloat) = (0, 0)
 }
@@ -326,28 +331,46 @@ struct ZoomScrollBar: View {
                             }
                             d.pps = view.pps
                             d.scrollX = view.scrollX
-                            // Zoom around the playhead: the far edge moves just enough to hold the playhead
-                            // where it is on screen. With the playhead at the far edge that edge doesn't move
-                            // at all; with it in the middle both edges move equally. If the playhead is off
-                            // screen, or nearer the grip being dragged, fall back to the middle of the view.
-                            let t = (CGFloat(model.playhead) * view.pps - view.scrollX) / max(1, view.viewWidth)
-                            if d.part == 2, t >= 0, t <= 0.5 { d.mirror = t / (1 - t) }
-                            else if d.part == 0, t >= 0.5, t <= 1 { d.mirror = (1 - t) / t }
-                            else { d.mirror = 1 }
+                            // Anchor on the playhead when it's visible; when it's off-screen, each grip
+                            // moves only its own edge 1:1 under the cursor (Premiere / After Effects style).
+                            let px0 = CGFloat(model.playhead) * view.pps - view.scrollX
+                            let onScreen = px0 >= 0 && px0 <= view.viewWidth
+                            d.playheadOnScreen = onScreen
+                            d.playheadAnchor = px0
+                            if onScreen {
+                                let t = px0 / max(1, view.viewWidth)
+                                if d.part == 2 {
+                                    d.zoomScale = t <= 0.5 ? 1 / max(0.5, 1 - t) : 2
+                                } else if d.part == 0 {
+                                    d.zoomScale = t >= 0.5 ? 1 / max(0.5, t) : 2
+                                }
+                            } else {
+                                d.zoomScale = 1
+                            }
                             drag = d
                             hot = d.part
                         }
                         let dx = v.translation.width
                         if d.part == 1 {
                             model.setView(scrollX: d.scrollX + dx / w * extent * d.pps)
-                        } else {
-                            // The grip stays under the mouse and the other end mirrors it.
-                            let a0 = d.scrollX / d.pps / extent * w
-                            let e = gripDrag(part: d.part, start: a0, end: a0 + view.viewWidth / d.pps / extent * w, move: dx, bar: w,
-                                             minLength: view.viewWidth / TimelineViewState.maxPPS / extent * w, maxLength: w,
-                                             mirror: d.mirror)
-                            let pps = view.viewWidth / ((e.end - e.start) / w * extent)
-                            model.setView(pps: pps, scrollX: e.start / w * extent * pps)
+                        } else if abs(dx) > 0.5 {
+                            view.needsInitialFit = false
+                            if d.playheadOnScreen {
+                                let grow = d.part == 2 ? dx : -dx
+                                let startLen = view.viewWidth / d.pps / extent * w
+                                let minLen = view.viewWidth / TimelineViewState.maxPPS / extent * w
+                                let newLen = max(minLen, min(w, startLen + grow * d.zoomScale))
+                                let pps = view.viewWidth / (newLen / w * extent)
+                                model.setView(pps: pps, scrollX: CGFloat(model.playhead) * pps - d.playheadAnchor)
+                            } else {
+                                // Per-edge handle drag: dragged grip follows the mouse 1:1, opposite edge stays fixed.
+                                let a0 = d.scrollX / d.pps / extent * w
+                                let e = gripDrag(part: d.part, start: a0, end: a0 + view.viewWidth / d.pps / extent * w, move: dx, bar: w,
+                                                 minLength: view.viewWidth / TimelineViewState.maxPPS / extent * w, maxLength: w,
+                                                 mirror: 0)
+                                let pps = view.viewWidth / ((e.end - e.start) / w * extent)
+                                model.setView(pps: pps, scrollX: e.start / w * extent * pps)
+                            }
                         }
                     }
                     .onEnded { _ in
@@ -457,28 +480,30 @@ struct TrackHeaders: View {
                     TrackHeader(model: model, track: row.track,
                                 label: (row.track.kind == .video ? "V" : "A") + "\(row.index + 1)",
                                 canDelete: model.project.tracks(row.track.kind).count > 1)
-                        .frame(width: TimelineLayout.headerWidth, height: row.height)
+                        .frame(width: TimelineLayout.headerWidth(model), height: row.height)
                         .offset(y: ruler + row.y - view.scrollY)
                 }
                 if let cy = layout.captionY, let track = model.project.captions {
                     CaptionHeader(model: model, track: track)
-                        .frame(width: TimelineLayout.headerWidth, height: TimelineLayout.captionRow)
+                        .frame(width: TimelineLayout.headerWidth(model), height: TimelineLayout.captionRow)
                         .offset(y: ruler + cy - view.scrollY)
                 }
                 AddTrackButton(label: "视频") { model.addTrack(.video) }
-                    .frame(width: TimelineLayout.headerWidth, height: TimelineLayout.zone)
+                    .frame(width: TimelineLayout.headerWidth(model), height: TimelineLayout.zone)
                     .offset(y: ruler + layout.videoZoneY - view.scrollY)
                 AddTrackButton(label: "音频") { model.addTrack(.audio) }
-                    .frame(width: TimelineLayout.headerWidth, height: TimelineLayout.zone)
+                    .frame(width: TimelineLayout.headerWidth(model), height: TimelineLayout.zone)
                     .offset(y: ruler + layout.audioZoneY - view.scrollY)
 
                 // Corner above the headers, level with the ruler.
                 Theme.panel
-                    .frame(width: TimelineLayout.headerWidth, height: ruler)
+                    .frame(width: TimelineLayout.headerWidth(model), height: ruler)
                     .overlay(Hairline(), alignment: .bottom)
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             .clipped()
+            // Clipping only hides headers scrolled off the top. Without a content shape they'd still take clicks meant for the toolbar above.
+            .contentShape(Rectangle())
         }
         .background(Theme.bg)
     }
@@ -551,14 +576,35 @@ struct TrackHeader: View {
     let track: Track
     let label: String
     let canDelete: Bool
+    @State private var draft = ""
+    @FocusState private var typing: Bool
 
     private func update(_ body: @escaping (inout Track) -> Void) {
         model.mutate { $0.updateTrack(track.id, body) }
     }
 
+    /// Starts typing the track's name in its header (the column widens for it).
+    private func rename() {
+        draft = track.name ?? ""
+        model.namingTrack = track.id
+        DispatchQueue.main.async { typing = true }
+    }
+
+    /// Return or clicking away keeps the name (empty takes it off); Esc leaves it as it was.
+    private func finishNaming(keep: Bool) {
+        guard model.namingTrack == track.id else { return }
+        model.namingTrack = nil
+        var renamed = track
+        renamed.rename(draft)
+        let name = renamed.name
+        if keep, name != track.name { update { $0.name = name } }
+    }
+
     var body: some View {
         let off = track.locked || (track.kind == .video ? track.hidden : !model.project.isAudible(track))
+        let name = track.name ?? ""
         HStack(spacing: 3) {
+            // The number, then the name if the track has one ("A1 · Voice"). Double-click to name it.
             HStack(spacing: 1) {
                 Text(label)
                     .font(Theme.mono(11.5, .semibold))
@@ -569,8 +615,33 @@ struct TrackHeader: View {
                         .foregroundStyle(Theme.accent)
                         .help("自动闪避其他轨道")
                 }
+                if model.namingTrack == track.id {
+                    TextField("名称", text: $draft)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Theme.text)
+                        .padding(.horizontal, 4)
+                        .frame(height: 20)
+                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Theme.field))
+                        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Theme.text.opacity(typing ? 0.85 : 0)))
+                        .focused($typing)
+                        .onSubmit { finishNaming(keep: true) }
+                        .onExitCommand { finishNaming(keep: false) }
+                        .onChange(of: typing) { _, now in if !now { finishNaming(keep: true) } }
+                        .padding(.leading, 3)
+                } else if !name.isEmpty {
+                    Text("· " + name)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(off ? Theme.textFaint : Theme.textDim)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.leading, 3)
+                        .help(name)
+                }
             }
-            .frame(width: 24, alignment: .leading)
+            .frame(width: TimelineLayout.headerWidth(model) - 152, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) { rename() }
             if track.kind == .audio {
                 LetterToggle(letter: "M", on: track.muted, color: Theme.text, help: "静音") { update { $0.muted.toggle() } }
                 LetterToggle(letter: "S", on: track.solo, color: Theme.text, help: "独奏") { update { $0.solo.toggle() } }
@@ -601,14 +672,18 @@ struct TrackHeader: View {
         .background(Theme.panel)
         .overlay(Hairline(), alignment: .bottom)
         .contextMenu {
+            Button(name.isEmpty ? "命名轨道…" : "重命名轨道…") { rename() }
+            if !name.isEmpty { Button("清除名称") { update { $0.name = nil } } }
+            Divider()
             if track.kind == .audio {
                 let others = model.project.audioTracks.enumerated().filter { $0.element.id != track.id }
                 Menu("闪避于以下轨道") {
                     Toggle("无", isOn: Binding(get: { track.duckUnder == nil }, set: { _ in model.duck(track.id, under: nil) }))
                     Divider()
                     ForEach(others, id: \.element.id) { item in
-                        Toggle("A\(item.offset + 1)", isOn: Binding(get: { track.duckUnder == item.element.id },
-                                                                   set: { _ in model.duck(track.id, under: item.element.id) }))
+                        Toggle("A\(item.offset + 1)" + (item.element.name.map { "  \($0)" } ?? ""),
+                               isOn: Binding(get: { track.duckUnder == item.element.id },
+                                             set: { _ in model.duck(track.id, under: item.element.id) }))
                     }
                     Divider()
                     ForEach([-6.0, -12, -18, -24], id: \.self) { db in

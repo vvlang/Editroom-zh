@@ -36,6 +36,9 @@ struct ExportProgressPill: View {
             } else if queue.items.contains(where: { $0.status == .done }) {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(Color(hex: 0x3DDC97))
                 Text("已导出").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.text)
+            } else {
+                Image(systemName: "xmark.circle").foregroundStyle(Theme.textFaint)
+                Text("已取消").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.textDim)
             }
             if queue.waiting > 0 {
                 Text("+\(queue.waiting)").font(Theme.mono(10)).foregroundStyle(Theme.textDim)
@@ -60,7 +63,7 @@ private struct ExportList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(queue.items) { item in
+            ForEach(queue.items.reversed()) { item in
                 HStack(spacing: 10) {
                     icon(item.status)
                         .frame(width: 16)
