@@ -298,7 +298,7 @@ struct ExportSheet: View {
                 xmlSummaryLine("slider.horizontal.3", "剪辑点、变换、速度、叠化、音频电平\(markers > 0 ? "、\(markers) 个标记" : "")")
             }
             Spacer(minLength: 0)
-            Text("Editroom 专属效果（调色、人声隔离、变速曲线）不会随 XML 一起导出。")
+            Text("Editroom 专属效果（调色、人声隔离、均衡器、变速曲线）不会随 XML 一起导出。")
                 .font(.system(size: 10.5))
                 .foregroundStyle(SheetStyle.label.opacity(0.8))
                 .fixedSize(horizontal: false, vertical: true)
