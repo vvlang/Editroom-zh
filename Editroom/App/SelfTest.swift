@@ -3046,6 +3046,18 @@ enum SelfTest {
                 let offOK = !c.codexConnected && off.contains("[mcp_servers.other]") && off.contains("[features]")
                 let backupOK = fm.fileExists(atPath: fake.appendingPathComponent(".codex/config.toml.before-editroom").path)
 
+                // Antigravity: Editroom's entry in and out, its other servers and settings left alone.
+                let agy = fake.appendingPathComponent(".gemini/config/mcp_config.json")
+                try fm.createDirectory(at: agy.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(#"{"mcpServers":{"other":{"url":"https://x/mcp"}},"keep":1}"#.utf8).write(to: agy)
+                try c.setAntigravity(on: true)
+                let agyOn = (try? JSONSerialization.jsonObject(with: Data(contentsOf: agy))) as? [String: Any]
+                let agyServers = agyOn?["mcpServers"] as? [String: Any]
+                try c.setAntigravity(on: false)
+                let agyOff = ((try? JSONSerialization.jsonObject(with: Data(contentsOf: agy))) as? [String: Any])?["mcpServers"] as? [String: Any]
+                let antigravityOK = agyServers?["editroom"] != nil && agyServers?["other"] != nil && agyOn?["keep"] as? Int == 1
+                    && agyOff?["editroom"] == nil && agyOff?["other"] != nil && !c.antigravityConnected
+
                 let mcpb = try c.makeClaudeExtension()
                 let unzip = Process()
                 unzip.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
@@ -3085,8 +3097,8 @@ enum SelfTest {
                     return String(data: data, encoding: .utf8) ?? ""
                 }.value
                 let launchOK = reply.contains("\"editroom\"")
-                good = codexOK && offOK && backupOK && claudeOK && launchOK
-                detail = "codex=\(codexOK) off=\(offOK) backup=\(backupOK) claude=\(claudeOK) launcher=\(launchOK)"
+                good = codexOK && offOK && backupOK && claudeOK && launchOK && antigravityOK
+                detail = "codex=\(codexOK) off=\(offOK) backup=\(backupOK) claude=\(claudeOK) launcher=\(launchOK) antigravity=\(antigravityOK)"
             } catch {
                 good = false
                 detail = error.localizedDescription
@@ -3613,6 +3625,24 @@ enum SelfTest {
             ok = ok && good
         }
         ok = equalizerChecks(project: project, media: media) && ok
+        do {
+            // Apple Log with a .cube look made for Log keeps its Log image; anything else is converted as before.
+            let rt = MediaRuntime(asset: AVURLAsset(url: URL(fileURLWithPath: "/dev/null")))
+            rt.sourceColor = .appleLog
+            var clip = Clip(trackID: UUID(), kind: .video, start: 0, duration: 1)
+            let old = try? JSONDecoder().decode(ColorGrade.self, from: Data(#"{"look":"/tmp/x.cube"}"#.utf8))
+            clip.grade = old
+            let before = rt.color(for: clip) == .appleLog
+            clip.grade?.lookIsLog = true
+            let keeps = rt.color(for: clip) == .standard
+            clip.grade?.off = true
+            let offConverts = rt.color(for: clip) == .appleLog
+            clip.grade?.off = false; clip.grade?.look = "Warm film"
+            let builtIn = rt.color(for: clip) == .appleLog
+            let good = before && keeps && offConverts && builtIn
+            log("LOG LOOK \(good ? "OK" : "FAIL") oldProjects=\(before) keeps=\(keeps) gradeOff=\(offConverts) builtIn=\(builtIn)")
+            ok = ok && good
+        }
         ok = captionStyle() && ok
         ok = await alphaCheck(outDir) && ok
         log(ok ? "SELFTEST OK" : "SELFTEST FAIL")

@@ -1235,14 +1235,15 @@ struct InspectorView: View {
                     .foregroundStyle(Theme.text)
                     .frame(width: 52, alignment: .leading)
                 MenuField(label: grade.localizedLookLabel, height: 26) {
-                    Button("无") { once { $0.look = nil } }
+                    Button("无") { once { $0.look = nil; $0.lookIsLog = nil } }
                     Divider()
                     ForEach(BuiltInLook.all, id: \.name) { item in
-                        Button(BuiltInLook.displayName(for: item.name)) { once { $0.look = item.name } }
+                        Button(BuiltInLook.displayName(for: item.name)) { once { $0.look = item.name; $0.lookIsLog = nil } }
                     }
                     Divider()
+                    // A .cube loaded onto Apple Log footage is most likely made for Log.
                     Button("载入 .cube…") {
-                        if let path = chooseCube() { once { $0.look = path } }
+                        if let path = chooseCube() { once { $0.look = path; $0.lookIsLog = true } }
                     }
                 }
             }
@@ -1251,6 +1252,13 @@ struct InspectorView: View {
                 ParamRow(icon: .symbol("circle.dotted"), label: "强度", value: grade.lookIntensity * 100, range: 0...100,
                          format: { "\(Int($0.rounded()))%" }, onEditing: done,
                          onChange: { v in live { $0.lookIntensity = v.rounded() / 100 } })
+            }
+            // Apple Log with a .cube look: whether the look gets the Log image or one already in Rec.709.
+            if grade.hasCubeLook, clips.allSatisfy({ c in c.assetID.flatMap { model.media.runtimes[$0] }?.sourceColor.isLog == true }) {
+                titleRow("LUT 输入", icon: "arrow.right.to.line") {
+                    Segments(options: ["Rec.709", "Log"], selected: grade.lookIsLog == true ? 1 : 0) { i in once { $0.lookIsLog = i == 1 ? true : nil } }
+                        .frame(width: 150)
+                }
             }
         }
     }
