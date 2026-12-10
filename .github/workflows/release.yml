@@ -40,6 +40,7 @@ jobs:
           settings=$(xcodebuild -project Editroom.xcodeproj -scheme Editroom -configuration Release -showBuildSettings 2>/dev/null)
           VERSION=$(echo "$settings" | awk -F' = ' '/ MARKETING_VERSION = /{print $2; exit}')
           BUILD=$(echo "$settings" | awk -F' = ' '/ CURRENT_PROJECT_VERSION = /{print $2; exit}')
+          MINIMUM=$(echo "$settings" | awk -F' = ' '/ MACOSX_DEPLOYMENT_TARGET = /{print $2; exit}')
 
           if [ -n "${{ inputs.tag }}" ]; then
             TAG="${{ inputs.tag }}"
@@ -52,6 +53,7 @@ jobs:
           DMG_NAME="Editroom-${VERSION}-zh.dmg"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
+          echo "minimum=${MINIMUM:-14.0}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "dmg_name=${DMG_NAME}" >> "$GITHUB_OUTPUT"
           echo "Building Editroom ${VERSION} (${BUILD}) -> ${TAG} / ${DMG_NAME}"
@@ -101,6 +103,52 @@ jobs:
           ls -lh dist/
           cat dist/SHA256SUMS.txt
 
+      - name: Sign DMG and generate appcast-zh.xml
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          if [ -z "${SPARKLE_PRIVATE_KEY}" ]; then
+            echo "::error::SPARKLE_PRIVATE_KEY secret is not configured"
+            exit 1
+          fi
+          SIGN_UPDATE="${RUNNER_TEMP}/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/sign_update"
+          test -x "$SIGN_UPDATE"
+          DMG_NAME="${{ steps.meta.outputs.dmg_name }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          BUILD="${{ steps.meta.outputs.build }}"
+          MINIMUM="${{ steps.meta.outputs.minimum }}"
+          TAG="${{ steps.meta.outputs.tag }}"
+          PUB_DATE="$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')"
+
+          SIGNATURE=$(printf '%s' "${SPARKLE_PRIVATE_KEY}" | "$SIGN_UPDATE" --ed-key-file - "dist/${DMG_NAME}")
+          echo "Sparkle signature generated for dist/${DMG_NAME}"
+
+          VERSION="$VERSION" BUILD="$BUILD" MINIMUM="$MINIMUM" TAG="$TAG" DMG_NAME="$DMG_NAME" PUB_DATE="$PUB_DATE" SIGNATURE="$SIGNATURE" python3 - <<'PY'
+          import os
+          xml = f'''<?xml version="1.0" encoding="utf-8"?>
+          <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+            <channel>
+              <title>Editroom 中文汉化版</title>
+              <item>
+                <title>Editroom {os.environ["VERSION"]} 中文汉化版</title>
+                <pubDate>{os.environ["PUB_DATE"]}</pubDate>
+                <sparkle:version>{os.environ["BUILD"]}</sparkle:version>
+                <sparkle:shortVersionString>{os.environ["VERSION"]}</sparkle:shortVersionString>
+                <sparkle:minimumSystemVersion>{os.environ["MINIMUM"]}</sparkle:minimumSystemVersion>
+                <link>https://github.com/vvlang/Editroom-zh/releases/tag/{os.environ["TAG"]}</link>
+                <changes><![CDATA[已同步上游 Editroom {os.environ["VERSION"]}（Build {os.environ["BUILD"]}）最新特性与修复
+          完整简体中文界面与原生体验（中文版本开发者：VVLANG）
+          支持 Antigravity / Claude / ChatGPT 魔法剪辑与 MCP 协作]]></changes>
+                <enclosure url="https://github.com/vvlang/Editroom-zh/releases/download/{os.environ["TAG"]}/{os.environ["DMG_NAME"]}" {os.environ["SIGNATURE"]} type="application/octet-stream"/>
+              </item>
+            </channel>
+          </rss>
+          '''
+          with open("dist/appcast-zh.xml", "w", encoding="utf-8") as f:
+              f.write(xml)
+          PY
+          cat dist/appcast-zh.xml
+
       - name: Upload DMG artifact
         uses: actions/upload-artifact@v4
         with:
@@ -108,6 +156,7 @@ jobs:
           path: |
             dist/${{ steps.meta.outputs.dmg_name }}
             dist/SHA256SUMS.txt
+            dist/appcast-zh.xml
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -118,6 +167,7 @@ jobs:
           files: |
             dist/${{ steps.meta.outputs.dmg_name }}
             dist/SHA256SUMS.txt
+            dist/appcast-zh.xml
           body: |
             ## Editroom ${{ steps.meta.outputs.version }} (Build ${{ steps.meta.outputs.build }}) 简体中文汉化版
 

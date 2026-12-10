@@ -40,11 +40,11 @@
 		</dict>
 	</array>
 	<key>SUEnableAutomaticChecks</key>
-	<false/>
+	<true/>
 	<key>SUFeedURL</key>
-	<string>https://raw.githubusercontent.com/vvlang/Editroom-zh/main/appcast.xml</string>
+	<string>https://github.com/vvlang/Editroom-zh/releases/latest/download/appcast-zh.xml</string>
 	<key>SUPublicEDKey</key>
-	<string>vbFPYYiK4V1vHIpbrWv3a1N7qQwOQVRpeqEuWGmh9QA=</string>
+	<string>bIeFJNFNhEyG2iVYKHnEkl/2ZiVuBKSbCJPedBH1VuU=</string>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>
