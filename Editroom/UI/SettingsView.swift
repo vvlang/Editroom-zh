@@ -835,7 +835,7 @@ private struct AIRow: View {
     /// What it goes through, and the one thing to do about its connection, as a link.
     @ViewBuilder private var detail: some View {
         if let kind = tab.kind {
-            let via = kind == .claude ? "Claude 应用" : kind == .gemini ? "Antigravity" : "ChatGPT 应用中的 Codex"
+            let via = kind == .claude ? "Claude 应用" : kind == .gemini ? "Antigravity" : "ChatGPT 应用"
             HStack(spacing: 4) {
                 switch state {
                 case .missing:

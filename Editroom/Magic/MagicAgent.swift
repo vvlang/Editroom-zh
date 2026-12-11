@@ -157,14 +157,6 @@ final class MagicAgent: ObservableObject {
         }
     }
 
-    static func effortBlurb(_ e: String) -> String {
-        switch e {
-        case "low": "最快"
-        case "max": "最慢"
-        default: ""
-        }
-    }
-
     /// The models each AI offers. ChatGPT's come from Codex's own list on this Mac.
     func models(for kind: Kind) -> [ModelOption] {
         switch kind {
