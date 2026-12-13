@@ -445,7 +445,10 @@ struct InspectorView: View {
         let graded = visual.filter { ($0.kind == .video || $0.kind == .image) && $0.grade != nil }
         if !graded.isEmpty { colorSection(graded) }
         // Added effects, then the button to add another: one clip (a video, photo or solid) at a time.
-        if !visual.isEmpty, visual.allSatisfy(\.isTransformable) { effectSections(visual) }
+        if !visual.isEmpty, visual.allSatisfy(\.isTransformable) {
+            effectSections(visual)
+            blendSection(visual)
+        }
         if !audio.isEmpty { voiceIsolationSection(audio) }
         if !audio.isEmpty { equalizerSection(audio) }
     }
@@ -660,6 +663,31 @@ struct InspectorView: View {
                 .opacity(lv.on ? 1 : 0.5)
             }
         }
+        if let c = clips.first(where: { $0.grain != nil }), let g = c.grain {
+            let have = clips.filter { $0.grain != nil }
+            let ids = Set(have.map(\.id))
+            InspectorSection("颗粒", menu: sectionMenu("Grain", source: have.count == 1 ? c : nil, targets: have, apply: { $0.grain = $1.grain },
+                                                         resettable: true,
+                                                         reset: g == FilmGrain(on: g.on) ? nil : { effect(ids) { $0.grain = FilmGrain(on: g.on) } },
+                                                         remove: { effect(ids) { $0.grain = nil } }),
+                             accessory: AnyView(CaptionEye(on: g.on) { effect(ids) { $0.grain?.on.toggle() } })) {
+                Group {
+                    ParamRow(icon: .symbol("circle.dotted"), label: "强度", value: g.amount, range: 0...100,
+                             format: { "\(Int($0.rounded()))" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.grain?.amount = v.rounded() } })
+                    ParamRow(icon: .symbol("circle.grid.2x2"), label: "大小", value: g.size, range: 0...100,
+                             format: { "\(Int($0.rounded()))" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.grain?.size = v.rounded() } })
+                    ParamRow(icon: .symbol("aqi.high"), label: "粗糙度", value: g.roughness, range: 0...100,
+                             format: { "\(Int($0.rounded()))" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.grain?.roughness = v.rounded() } }, labelWidth: 66)
+                    ParamRow(icon: .symbol("paintpalette"), label: "色度", value: g.colour, range: 0...100,
+                             format: { "\(Int($0.rounded()))" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.grain?.chroma = v.rounded() } }, labelWidth: 66)
+                }
+                .opacity(g.on ? 1 : 0.5)
+            }
+        }
         if let c = clips.first(where: { $0.mask != nil }), let m = c.mask {
             let have = clips.filter { $0.mask != nil }
             let ids = Set(have.map(\.id))
@@ -739,6 +767,50 @@ struct InspectorView: View {
         }
     }
 
+    /// Blend: the mode and opacity the picture is drawn with on the tracks under it.
+    @ViewBuilder private func blendSection(_ clips: [Clip]) -> some View {
+        let done: (Bool) -> Void = { if !$0 { model.commitLive() } }
+        if let c = clips.first(where: { $0.blend != nil }), let b = c.blend {
+            let have = clips.filter { $0.blend != nil }
+            let ids = Set(have.map(\.id))
+            InspectorSection("混合模式", menu: sectionMenu("Blend", source: have.count == 1 ? c : nil, targets: have, apply: { $0.blend = $1.blend },
+                                                         resettable: true,
+                                                         reset: b == ClipBlend(on: b.on) ? nil : { effect(ids) { $0.blend = ClipBlend(on: b.on) } },
+                                                         remove: { effect(ids) { $0.blend = nil } }),
+                             accessory: AnyView(CaptionEye(on: b.on) { effect(ids) { $0.blend?.on.toggle() } })) {
+                Group {
+                    titleRow("模式", icon: "square.2.layers.3d") {
+                        BlendModePicker(mode: b.mode,
+                                        preview: { m in
+                                            // The hovered mode, shown in the viewer as a change not yet kept.
+                                            if let m {
+                                                model.live(autoCommit: false) { p in
+                                                    for i in p.clips.indices where ids.contains(p.clips[i].id) { p.clips[i].blend?.mode = m }
+                                                }
+                                            } else {
+                                                model.discardLive()
+                                            }
+                                        },
+                                        choose: { m in
+                                            // The hovered mode is already showing: it's kept as it is (one undo step
+                                            // from how it was), rather than put back and applied again, which flashed
+                                            // the old mode for a moment.
+                                            model.live(autoCommit: false) { p in
+                                                for i in p.clips.indices where ids.contains(p.clips[i].id) { p.clips[i].blend?.mode = m }
+                                            }
+                                            model.commitLive()
+                                        })
+                        .frame(width: 150)
+                    }
+                    ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "不透明度", value: b.opacity, range: 0...100,
+                             format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.blend?.opacity = v.rounded() } })
+                }
+                .opacity(b.on ? 1 : 0.5)
+            }
+        }
+    }
+
     /// The + at the top right: the effects this clip hasn't got, and ones copied from another clip to paste onto it.
     /// The + at the top right, for one clip or several: each effect is added to the picked clips that haven't got it,
     /// and an effect copied from a clip is pasted onto them (added where there's none, its values replacing the
@@ -764,7 +836,7 @@ struct InspectorView: View {
             guard let value, !which.isEmpty, several || which.contains(where: lacking) else { return nil }
             // The sections it brings, open and in view (Paste Grade: Color, Hue/Saturation and Levels).
             let section = String(title.dropFirst("粘贴".count))
-            let opens = section == "调色" ? ["颜色", "色相/饱和度", "色阶"] : [section]
+            let opens = section == "调色" ? ["调色", "色相/饱和度", "色阶"] : [section]
             let apply = each(which) { body(&$0, value) }
             return (title, {
                 opens.forEach(InspectorSectionState.open)
@@ -782,11 +854,13 @@ struct InspectorView: View {
             } }
         }
         return AddEffectButton(
-            grade: shown("颜色", add(footage, lacking: { $0.grade == nil }) { $0.grade = ColorGrade() }),
+            grade: shown("调色", add(footage, lacking: { $0.grade == nil }) { $0.grade = ColorGrade() }),
             hueSaturation: shown("色相/饱和度", add(footage, lacking: { $0.hueSaturation == nil }) { $0.hueSaturation = HueSaturation() }.map { f in { hueRange = .master; f() } }),
             levels: shown("色阶", add(footage, lacking: { $0.levels == nil }) { $0.levels = LevelsAdjust() }),
+            grain: shown("颗粒", add(targets, lacking: { $0.grain == nil }) { $0.grain = FilmGrain() }),
             mask: shown("遮罩", add(targets, lacking: { $0.mask == nil }) { $0.mask = ClipMask() }),
             greenScreen: shown("绿幕抠像", add(footage, lacking: { $0.greenScreen == nil }) { $0.greenScreen = ChromaKey() }),
+            blend: shown("混合模式", add(targets, lacking: { $0.blend == nil }) { $0.blend = ClipBlend() }),
             voiceIsolation: shown("人声隔离", add(voices, lacking: { $0.voiceIsolation == nil }) { $0.voiceIsolation = VoiceIsolation() }),
             equalizer: shown("均衡器", add(voices, lacking: { $0.eq == nil }) { $0.eq = Equalizer() }),
             pastes: [paste("粘贴调色", copiedGrade, footage, lacking: { $0.grade == nil && $0.hueSaturation == nil && $0.levels == nil }) { c, v in
@@ -794,6 +868,8 @@ struct InspectorView: View {
                      paste("粘贴色相/饱和度", model.sectionCopies["Hue/Saturation"]?.hueSaturation, footage,
                            lacking: { $0.hueSaturation == nil }) { c, v in c.hueSaturation = v },
                      paste("粘贴色阶", model.sectionCopies["Levels"]?.levels, footage, lacking: { $0.levels == nil }) { c, v in c.levels = v },
+                     paste("粘贴颗粒", model.sectionCopies["Grain"]?.grain, targets, lacking: { $0.grain == nil }) { c, v in c.grain = v },
+                     paste("粘贴混合模式", model.sectionCopies["Blend"]?.blend, targets, lacking: { $0.blend == nil }) { c, v in c.blend = v },
                      paste("粘贴遮罩", model.sectionCopies["Mask"]?.mask, targets, lacking: { $0.mask == nil }) { c, v in c.mask = v },
                      paste("粘贴绿幕抠像", model.sectionCopies["Green Screen"]?.greenScreen, footage,
                            lacking: { $0.greenScreen == nil }) { c, v in c.greenScreen = v },
@@ -1194,8 +1270,8 @@ struct InspectorView: View {
                 }
             }
         }
-        InspectorSection("颜色", menu: SectionMenu(copy: clips.count == 1 ? { model.sectionCopies["Color"] = clips[0] } : nil,
-                                                    paste: model.sectionCopies["Color"].flatMap { s in s.grade == nil ? nil : {
+        InspectorSection("调色", menu: SectionMenu(copy: clips.count == 1 ? { model.sectionCopies["Grade"] = clips[0] } : nil,
+                                                    paste: model.sectionCopies["Grade"].flatMap { s in s.grade == nil ? nil : {
                                                         let g = s.grade
                                                         model.mutate { p in for i in p.clips.indices where ids.contains(p.clips[i].id) { p.clips[i].grade = g } }
                                                     } }, copyable: true,
@@ -2180,8 +2256,10 @@ private struct AddEffectButton: View {
     var grade: (() -> Void)? = nil
     var hueSaturation: (() -> Void)? = nil
     var levels: (() -> Void)? = nil
+    var grain: (() -> Void)? = nil
     let mask: (() -> Void)?
     let greenScreen: (() -> Void)?
+    var blend: (() -> Void)? = nil
     /// For sound: grading, masking and sound each in a group of their own.
     var voiceIsolation: (() -> Void)? = nil
     var equalizer: (() -> Void)? = nil
@@ -2190,17 +2268,21 @@ private struct AddEffectButton: View {
     @State private var hovering = false
 
     var body: some View {
-        if grade != nil || hueSaturation != nil || levels != nil || mask != nil || greenScreen != nil || voiceIsolation != nil || equalizer != nil || !pastes.isEmpty {
+        let look = grade != nil || hueSaturation != nil || levels != nil || grain != nil
+        let layered = mask != nil || greenScreen != nil || blend != nil
+        if look || layered || voiceIsolation != nil || equalizer != nil || !pastes.isEmpty {
             Menu {
-                if let grade { Button("颜色", action: grade) }
+                if let grade { Button("调色", action: grade) }
                 if let hueSaturation { Button("色相/饱和度", action: hueSaturation) }
                 if let levels { Button("色阶", action: levels) }
-                // Colour above, the rest below.
-                if (grade != nil || hueSaturation != nil || levels != nil) && (mask != nil || greenScreen != nil) { Divider() }
+                if let grain { Button("颗粒", action: grain) }
+                // Colour and grain above, the rest below.
+                if look && layered { Divider() }
                 if let mask { Button("遮罩", action: mask) }
                 if let greenScreen { Button("绿幕抠像", action: greenScreen) }
+                if let blend { Button("混合模式", action: blend) }
                 if voiceIsolation != nil || equalizer != nil {
-                    if grade != nil || hueSaturation != nil || levels != nil || mask != nil || greenScreen != nil { Divider() }
+                    if look || layered { Divider() }
                     if let voiceIsolation { Button("人声隔离", action: voiceIsolation) }
                     if let equalizer { Button("均衡器", action: equalizer) }
                 }
@@ -2335,6 +2417,98 @@ struct MenuField<Content: View>: View {
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
     }
+}
+
+/// Blend's Mode: a field like the other menus, but its menu is AppKit's, which says which item the pointer is
+/// on (SwiftUI's menus don't): the mode under the pointer shows in the viewer as it's hovered. Picking one keeps
+/// it; closing the menu without picking puts back the mode the clip had.
+private struct BlendModePicker: View {
+    let mode: BlendMode
+    let preview: (BlendMode?) -> Void
+    let choose: (BlendMode) -> Void
+    @State private var hovering = false
+    @State private var anchor = MenuAnchor()
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 8) {
+                Text(mode.label).font(.system(size: 11.5)).foregroundStyle(Theme.text).lineLimit(1)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .bold)).foregroundStyle(Theme.textDim)
+            }
+            .padding(.horizontal, 11)
+            .frame(height: 28)
+            .frame(maxWidth: .infinity)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(hovering ? Theme.hover : Theme.field))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.ink.opacity(0.05)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(MenuAnchorView(anchor: anchor))
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
+    }
+
+    private func open() {
+        guard let view = anchor.view else { return }
+        let tracker = BlendMenuTracker(preview: preview)
+        let menu = NSMenu()
+        menu.delegate = tracker
+        menu.autoenablesItems = false
+        var current: NSMenuItem?
+        for (g, group) in BlendMode.groups.enumerated() {
+            if g > 0 { menu.addItem(.separator()) }
+            for m in group {
+                let item = NSMenuItem(title: m.label, action: #selector(BlendMenuTracker.pick(_:)), keyEquivalent: "")
+                item.target = tracker
+                item.representedObject = m.rawValue
+                item.state = m == mode ? .on : .off
+                if m == mode { current = item }
+                menu.addItem(item)
+            }
+        }
+        // Opens with the current mode over the field, as a pop-up menu does; returns once it's closed.
+        let chosen = menu.popUp(positioning: current, at: NSPoint(x: 0, y: view.bounds.height), in: view)
+        if chosen, let m = tracker.picked ?? tracker.highlighted {
+            choose(m)
+        } else {
+            preview(nil)
+        }
+    }
+}
+
+/// Follows Blend's menu: what's hovered is previewed, what's clicked is kept.
+private final class BlendMenuTracker: NSObject, NSMenuDelegate {
+    let preview: (BlendMode?) -> Void
+    var picked: BlendMode?
+    var highlighted: BlendMode?
+    init(preview: @escaping (BlendMode?) -> Void) { self.preview = preview }
+
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        let m = (item?.representedObject as? String).flatMap(BlendMode.init(rawValue:))
+        // Off the items (between them, or out of the menu): the clip's own mode.
+        highlighted = m
+        preview(m)
+    }
+
+    @objc func pick(_ item: NSMenuItem) {
+        picked = (item.representedObject as? String).flatMap(BlendMode.init(rawValue:))
+    }
+}
+
+/// The view a menu opens from (SwiftUI doesn't give one).
+private final class MenuAnchor {
+    weak var view: NSView?
+}
+
+private struct MenuAnchorView: NSViewRepresentable {
+    let anchor: MenuAnchor
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        anchor.view = v
+        return v
+    }
+    func updateNSView(_ nsView: NSView, context: Context) { anchor.view = nsView }
 }
 
 /// Font family chooser: a field showing the current font that opens a searchable list, each name

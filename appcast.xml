@@ -3,14 +3,19 @@
   <channel>
     <title>Editroom</title>
     <item>
-      <title>Version 1.3.5</title>
-      <pubDate>Fri, 11 Dec 2026 04:48:11 +0000</pubDate>
-      <sparkle:version>36</sparkle:version>
-      <sparkle:shortVersionString>1.3.5</sparkle:shortVersionString>
+      <title>Version 1.3.7</title>
+      <pubDate>Sun, 13 Dec 2026 00:40:38 +0000</pubDate>
+      <sparkle:version>38</sparkle:version>
+      <sparkle:shortVersionString>1.3.7</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.3.5</link>
-      <changes><![CDATA[Magic: A simpler panel, with one menu to pick the AI and model.]]></changes>
-      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.3.5/Editroom.dmg" sparkle:edSignature="R8AmJw6Li1eJSUvYt6CEj2k79D/AsodrHuABXmBrFFDi8oXSu+EHkGu6HmlcUwceQCrliJ+VmnLGxpt1Hcz7Bg==" length="14099411" type="application/octet-stream"/>
+      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.3.7</link>
+      <changes><![CDATA[Grain: New film grain effect (+ › Grain).
+Blend: New blend modes with hover preview (+ › Blend).
+Grade: Color is now Grade; graded clips show a colour wheel.
+Playback: Fixed playhead flicker when looping without sound.
+Media: Re-importing a missing file brings it back.
+AI agents: No more silent hangs when Editroom is busy; new remove_range tool.]]></changes>
+      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.3.7/Editroom.dmg" sparkle:edSignature="1ktzUKOFsmNATjMqmx1917TgKOlZ0nmuX6OiEEao2qBSmRdnA3Wgu8C7wNqo6xgYpcqV8CHG2rlP5ceak79MCQ==" length="13899894" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>

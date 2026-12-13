@@ -1965,10 +1965,10 @@ final class TimelineCanvas: NSView {
             ctx.saveGState()
             ctx.clip(to: CGRect(x: r.minX, y: r.minY, width: max(0, r.width - 16), height: 18))
             (label as NSString).draw(at: CGPoint(x: lx, y: r.minY + 2.5), withAttributes: Self.labelAttrs)
-            // A graded clip says so, and which Look: "● Warm film", or "● Graded" for adjustments only. A grade
-            // that's off is still there, faint and struck through, so it isn't forgotten.
-            // Color, Hue/Saturation and Levels all count: "Graded" means the clip's colour has been changed. Faint only
-            // when every one of them is switched off.
+            // A graded clip shows the colour wheel, and its Look's name when it has one ("● Warm film"); adjustments
+            // alone are just the wheel. Grade, Hue/Saturation and Levels all count. A grade that's off is still
+            // there, faint (and its Look's name struck through), so it isn't forgotten: faint only when every one
+            // of them is switched off.
             let colorGrade = c.grade.flatMap { $0.isNeutral ? nil : $0 }
             let hueSat = c.hueSaturation.flatMap { $0.isNeutral ? nil : $0 }
             let lv = c.levels.flatMap { $0.isNeutral ? nil : $0 }
@@ -1978,10 +1978,11 @@ final class TimelineCanvas: NSView {
                 ctx.saveGState()
                 if allOff { ctx.setAlpha(0.45) }
                 drawGradeWheel(center: CGPoint(x: x + 4.5, y: r.minY + 9.5), radius: 4.5, ctx: ctx)
-                let tag = colorGrade?.look != nil ? colorGrade!.localizedLookLabel : "已调色"
-                var attrs = Self.labelAttrs
-                if allOff { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-                (tag as NSString).draw(at: CGPoint(x: x + 13, y: r.minY + 2.5), withAttributes: attrs)
+                if let grade = colorGrade, grade.look != nil {
+                    var attrs = Self.labelAttrs
+                    if allOff { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+                    (grade.localizedLookLabel as NSString).draw(at: CGPoint(x: x + 13, y: r.minY + 2.5), withAttributes: attrs)
+                }
                 ctx.restoreGState()
             }
             ctx.restoreGState()
