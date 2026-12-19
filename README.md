@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/icon.png" width="128" alt="Editroom 图标"></p>
+<p align="center"><img src="docs/readme-icon.png" width="108" alt="Editroom 图标"></p>
 
 # Editroom 中文汉化版
 

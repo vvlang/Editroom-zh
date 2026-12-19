@@ -365,7 +365,7 @@ final class ExportJob {
     private let reader: AVAssetReader
     private let writer: AVAssetWriter
     private var pairs: [(AVAssetReaderOutput, AVAssetWriterInput)] = []
-    private let duration: Double
+    private let endTime: CMTime
     private let url: URL
     /// An HDR project's export: frames are HLG in Rec.2020.
     private var hdr = false
@@ -441,7 +441,7 @@ final class ExportJob {
 
     init(built: BuiltTimeline, settings: ExportSettings, size: CGSize, fps: Double, url: URL, gainDB: Double = 0, limitDB: Double? = nil) throws {
         self.url = url
-        duration = built.duration
+        endTime = built.endTime
         try? FileManager.default.removeItem(at: url)
         let wav = settings.format == .wav
         reader = try AVAssetReader(asset: built.composition)
@@ -649,7 +649,7 @@ final class ExportJob {
         watchdog.resume()
 
         let group = DispatchGroup()
-        let total = max(duration, 0.001)
+        let total = max(endTime.seconds, 0.001)
         for (index, pair) in pairs.enumerated() {
             let (output, input) = pair
             let queue = DispatchQueue(label: "editroom.export.\(index)")
@@ -718,6 +718,9 @@ final class ExportJob {
                         // Frames are Rec.709 once composited (HLG in an HDR project), whatever the sources were. Without
                         // this the encoder sees a source's tags (or ICC profile) and converts the colours a second time.
                         if let frame = CMSampleBufferGetImageBuffer(sample) {
+                            // Audio can extend the composition a few ticks past the last video
+                            // boundary. Keep those samples without encoding an extra black frame.
+                            guard sample.presentationTimeStamp < self.endTime else { return true }
                             TimelineCompositor.tag(frame, hdr: self.hdr)
                         }
                         if !busy[index].withLock({ input.append(sample) }) || stopped() {

@@ -10,13 +10,17 @@ struct ScrubSource {
     var reversedLength: Double? = nil
 
     func time(at t: Double) -> Double {
-        let s = clock.source(at: t - 1e-4)
+        let s = clock.source(at: t - RenderLayer.cutTolerance)
         return reversedLength.map { $0 - s } ?? s
     }
 }
 
 /// One visual element on the timeline, already resolved for a specific render size.
 struct RenderLayer {
+    /// Look just inside the incoming layer at a cut. Only layer selection gets
+    /// this tolerance; source frames are read at the original timestamp.
+    static let cutTolerance = 1e-4
+
     enum Source {
         case track(CMPersistentTrackID, CGImagePropertyOrientation)
         case image(CIImage)
@@ -283,7 +287,8 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
     }
 
     private static func compose(_ instruction: TimelineInstruction, request: AVAsynchronousVideoCompositionRequest) -> CIImage {
-        let t = request.compositionTime.seconds + 1e-4
+        let sourceTime = request.compositionTime.seconds
+        let t = sourceTime + RenderLayer.cutTolerance
         // HDR: the frame's values as they are; what they mean (HLG or Rec.709) is said per layer below.
         let raw: [CIImageOption: Any]? = instruction.hdr ? [.colorSpace: NSNull()] : nil
         var pictures: [UUID: CIImage] = [:]
@@ -292,8 +297,8 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
             let buffer: CVPixelBuffer?
             switch layer.source {
             case .track(let id, _): buffer = request.sourceFrame(byTrackID: id)
-            case .reversed(let frames, _, let limit, let clock, let length): buffer = frames.frame(before: length - clock.source(at: t - 1e-4), limit: limit)
-            case .decoded(let frames, _, let limit, let clock): buffer = frames.frame(at: clock.source(at: t - 1e-4), limit: limit)
+            case .reversed(let frames, _, let limit, let clock, let length): buffer = frames.frame(before: length - clock.source(at: sourceTime), limit: limit)
+            case .decoded(let frames, _, let limit, let clock): buffer = frames.frame(at: clock.source(at: sourceTime), limit: limit)
             default: buffer = nil
             }
             let image = buffer.map { CIImage(cvPixelBuffer: $0, options: raw) }

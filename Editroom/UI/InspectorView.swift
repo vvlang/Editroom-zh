@@ -41,14 +41,13 @@ struct InspectorView: View {
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Spacer()
-                // Add effect: one video, photo or solid picked.
-                // + and ⋯ together, close like a small toolbar.
-                HStack(spacing: 2) {
-                    let visual = clips.filter { $0.kind != .audio }, sound = clips.filter { $0.kind == .audio }
-                    let pictures = !visual.isEmpty && visual.allSatisfy(\.isTransformable)
-                    if pictures || !sound.isEmpty { addEffectButton(pictures ? visual : [], sound: sound) }
-                    // The whole clip: copy and paste all its properties, reset them, take its effects off.
-                    if !clips.isEmpty { ClipPropertiesMenu(model: model) }
+                if !clips.isEmpty {
+                    let paste = pasteAction(clips)
+                    HStack(spacing: 2) {
+                        addEffectButton(clips.filter(\.isTransformable), sound: clips.filter { $0.kind == .audio },
+                                        paste: paste)
+                        ClipPropertiesMenu(model: model, paste: paste)
+                    }
                 }
             }
             // 3 points less on the right: the header's ⋯ (in a 24-point button) lines up with the sections' (in 18).
@@ -339,7 +338,7 @@ struct InspectorView: View {
             if c.kind == .text { textSection(c) }
             if c.kind == .solid {
                 // Named for the clip, like Text; Fill is its colour, as a row like the others.
-                InspectorSection("纯色", menu: sectionMenu("Solid", source: c, targets: [c], apply: { $0.color = $1.color })) {
+                InspectorSection("纯色", menu: sectionMenu(.solid, source: c)) {
                     HStack(spacing: 8) {
                         RowIconView(icon: .symbol("paintbrush"))
                             .foregroundStyle(Theme.textDim)
@@ -361,8 +360,9 @@ struct InspectorView: View {
         if sourced.first != nil || audio.first != nil {
             let ramped = sourced.first?.isRamped ?? false
             // Like the other sections: Reset puts the whole section back (speed, ramp and volume).
-            InspectorSection("播放", menu: playbackMenu(sourced: sourced, audio: audio, ids: ids,
-                                                            reset: offSpeed || ramped || offGain ? { model.resetPlayback(volume: Set(audio.map(\.id))) } : nil),
+            let single = Set(clips.map { $0.linkID ?? $0.id }).count == 1
+            InspectorSection("播放", menu: sectionMenu(.playback, source: single ? sourced.first : nil, sound: audio.first,
+                                                           resettable: true, reset: offSpeed || ramped || offGain ? { model.resetPlayback(volume: Set(audio.map(\.id))) } : nil),
                              marked: offSpeed || ramped || offGain) {
                 if let first = audio.first {
                     ParamRow(icon: .symbol("speaker.wave.2"), label: "音量",
@@ -444,10 +444,10 @@ struct InspectorView: View {
         // Only footage is graded: a title's or a solid's colour is set directly.
         let graded = visual.filter { ($0.kind == .video || $0.kind == .image) && $0.grade != nil }
         if !graded.isEmpty { colorSection(graded) }
-        // Added effects, then the button to add another: one clip (a video, photo or solid) at a time.
-        if !visual.isEmpty, visual.allSatisfy(\.isTransformable) {
-            effectSections(visual)
-            blendSection(visual)
+        // Mixed selections still show the effects on the clips that support them.
+        if !movable.isEmpty {
+            effectSections(movable)
+            blendSection(movable)
         }
         if !audio.isEmpty { voiceIsolationSection(audio) }
         if !audio.isEmpty { equalizerSection(audio) }
@@ -462,7 +462,7 @@ struct InspectorView: View {
             let have = clips.filter { $0.voiceIsolation != nil }
             let ids = Set(have.map(\.id))
             let files = Set(have.compactMap(\.assetID))
-            InspectorSection("人声隔离", menu: sectionMenu("Voice Isolation", source: have.count == 1 ? c : nil, targets: have, apply: { $0.voiceIsolation = $1.voiceIsolation },
+            InspectorSection("人声隔离", menu: sectionMenu(.voiceIsolation, source: have.count == 1 ? c : nil,
                                                                   resettable: true,
                                                                   reset: e == VoiceIsolation(on: e.on) ? nil : { effect(ids) { $0.voiceIsolation = VoiceIsolation(on: e.on) } },
                                                                   remove: { effect(ids) { $0.voiceIsolation = nil } }),
@@ -483,7 +483,7 @@ struct InspectorView: View {
             let have = clips.filter { $0.eq != nil }
             let ids = Set(have.map(\.id))
             let flat = e.bass == 0 && e.mid == 0 && e.treble == 0 && !e.cutRumble
-            InspectorSection("均衡器", menu: sectionMenu("Equalizer", source: have.count == 1 ? c : nil, targets: have, apply: { $0.eq = $1.eq },
+            InspectorSection("均衡器", menu: sectionMenu(.equalizer, source: have.count == 1 ? c : nil,
                                                             resettable: true, reset: flat ? nil : { effect(ids) { $0.eq = Equalizer() } },
                                                             remove: { effect(ids) { $0.eq = nil } }),
                              accessory: AnyView(CaptionEye(on: e.on) { effect(ids) { $0.eq?.on.toggle() } })) {
@@ -513,45 +513,49 @@ struct InspectorView: View {
 
     // MARK: Section menus
 
-    /// Playback's ⋯: its speed and volume, copied from one clip (with its sound) and pasted onto the picked clips. A speed
-    /// ramp belongs to its own clip's footage, so the speed is pasted as a steady one; clips change length as with the
-    /// Speed field.
-    private func playbackMenu(sourced: [Clip], audio: [Clip], ids: Set<UUID>, reset: (() -> Void)?) -> SectionMenu {
-        let single = Set(selected.map { $0.linkID ?? $0.id }).count == 1
-        let speedFrom = model.sectionCopies["Playback"], volumeFrom = model.sectionCopies["Playback volume"]
-        let speedIDs = model.project.unlocked(Set(sourced.map(\.id))), audioIDs = model.project.unlocked(Set(audio.map(\.id)))
-        let canPaste = (speedFrom != nil && !speedIDs.isEmpty) || (volumeFrom != nil && !audioIDs.isEmpty)
-        return SectionMenu(
-            copy: single ? {
-                model.sectionCopies["Playback"] = sourced.first
-                model.sectionCopies["Playback volume"] = audio.first
-            } : nil,
-            paste: canPaste ? {
-                let sticky = model.sticky
-                let group = model.project.linked(speedIDs)
-                model.mutate { p in
-                    if let s = speedFrom, !group.isEmpty { p.retime(ids: group, sticky: sticky) { $0.speed = s.speed; $0.ramp = nil } }
-                    if let v = volumeFrom {
-                        for i in p.clips.indices where audioIDs.contains(p.clips[i].id) { p.clips[i].gainDB = v.gainDB }
-                    }
-                }
-            } : nil,
-            copyable: true, reset: reset, resettable: true)
+    /// The section, clip and + menus all paste from the same snapshot.
+    private func sectionMenu(_ section: EditorModel.ClipSection, source: Clip?, sound: Clip? = nil,
+                             resettable: Bool = false, reset: (() -> Void)? = nil, remove: (() -> Void)? = nil) -> SectionMenu {
+        SectionMenu(
+            copy: source.map { clip in { model.copySection(section, from: clip, sound: sound) } },
+            paste: model.hasSectionCopy(section) ? { model.pasteSection(section) } : nil,
+            copyable: true, reset: reset, resettable: resettable, remove: remove)
     }
 
-    /// A section's ⋯ menu: Copy takes the section's values from `source`; Paste gives `targets` the values copied last
-    /// under `key` (as one undo step, unlocked clips only).
-    private func sectionMenu(_ key: String, source: Clip?, targets: [Clip], apply: @escaping (inout Clip, Clip) -> Void,
-                             resettable: Bool = false, reset: (() -> Void)? = nil, remove: (() -> Void)? = nil) -> SectionMenu {
-        let ids = model.project.unlocked(Set(targets.map(\.id)))
-        return SectionMenu(
-            copy: source.map { s in { model.sectionCopies[key] = s } },
-            paste: model.sectionCopies[key].flatMap { s in ids.isEmpty ? nil : {
-                model.mutate { p in
-                    for i in p.clips.indices where ids.contains(p.clips[i].id) { apply(&p.clips[i], s) }
-                }
-            } },
-            copyable: true, reset: reset, resettable: resettable, remove: remove)
+    private func pasteAction(_ clips: [Clip]) -> InspectorPaste? {
+        guard let section = model.pasteableSection else { return nil }
+        let hasSound = clips.contains { $0.kind == .audio }
+        let hasPicture = clips.contains { $0.kind != .audio }
+        func title(_ section: EditorModel.ClipSection) -> String {
+            switch section {
+            case .grade: "调色"
+            case .hueSaturation: "色相/饱和度"
+            case .levels: "色阶"
+            case .grain: "颗粒"
+            case .mask: "遮罩"
+            case .greenScreen: "绿幕抠像"
+            case .dropShadow: "投影"
+            case .blend: "混合模式"
+            case .voiceIsolation: "人声隔离"
+            case .equalizer: "均衡器"
+            case .playback: "播放"
+            case .transform, .titlePosition: "变换"
+            case .videoFade: hasSound && hasPicture ? "视频淡入淡出" : "淡入淡出"
+            case .audioFade: hasSound && hasPicture ? "音频淡入淡出" : "淡入淡出"
+            case .solid: "纯色"
+            case .text: "文字"
+            case .outline: "描边"
+            case .shadow: "阴影"
+            }
+        }
+        let name = section == .titlePosition && clips.contains(where: \.isTransformable) ? "标题位置" : title(section)
+        return InspectorPaste(section: section, title: "粘贴\(name)") {
+            InspectorSectionState.discardFocus()
+            let titles = model.pastedSections(section).map(title)
+            titles.forEach(InspectorSectionState.open)
+            model.pasteSection(section)
+            reveal = titles.first
+        }
     }
 
     // MARK: Effects
@@ -592,7 +596,7 @@ struct InspectorView: View {
                     clip.hueSaturation = v
                 }
             }
-            InspectorSection("色相/饱和度", menu: sectionMenu("Hue/Saturation", source: have.count == 1 ? c : nil, targets: have, apply: { $0.hueSaturation = $1.hueSaturation },
+            InspectorSection("色相/饱和度", menu: sectionMenu(.hueSaturation, source: have.count == 1 ? c : nil,
                                                                   resettable: true,
                                                                   reset: hs.isNeutral ? nil : { effect(ids) { $0.hueSaturation?.shifts = [:] } },
                                                                   remove: { effect(ids) { $0.hueSaturation = nil } }),
@@ -622,7 +626,7 @@ struct InspectorView: View {
         if let c = clips.first(where: { $0.levels != nil }), let lv = c.levels {
             let have = clips.filter { $0.levels != nil }
             let ids = Set(have.map(\.id))
-            InspectorSection("色阶", menu: sectionMenu("Levels", source: have.count == 1 ? c : nil, targets: have, apply: { $0.levels = $1.levels },
+            InspectorSection("色阶", menu: sectionMenu(.levels, source: have.count == 1 ? c : nil,
                                                           resettable: true,
                                                           reset: lv.isNeutral ? nil : { effect(ids) { $0.levels?.black = 0; $0.levels?.white = 255; $0.levels?.midtones = nil } },
                                                           remove: { effect(ids) { $0.levels = nil } }),
@@ -666,7 +670,7 @@ struct InspectorView: View {
         if let c = clips.first(where: { $0.grain != nil }), let g = c.grain {
             let have = clips.filter { $0.grain != nil }
             let ids = Set(have.map(\.id))
-            InspectorSection("颗粒", menu: sectionMenu("Grain", source: have.count == 1 ? c : nil, targets: have, apply: { $0.grain = $1.grain },
+            InspectorSection("颗粒", menu: sectionMenu(.grain, source: have.count == 1 ? c : nil,
                                                          resettable: true,
                                                          reset: g == FilmGrain(on: g.on) ? nil : { effect(ids) { $0.grain = FilmGrain(on: g.on) } },
                                                          remove: { effect(ids) { $0.grain = nil } }),
@@ -691,7 +695,7 @@ struct InspectorView: View {
         if let c = clips.first(where: { $0.mask != nil }), let m = c.mask {
             let have = clips.filter { $0.mask != nil }
             let ids = Set(have.map(\.id))
-            InspectorSection("遮罩", menu: sectionMenu("Mask", source: have.count == 1 ? c : nil, targets: have, apply: { $0.mask = $1.mask },
+            InspectorSection("遮罩", menu: sectionMenu(.mask, source: have.count == 1 ? c : nil,
                                                         resettable: true,
                                                         reset: m == ClipMask(on: m.on) ? nil : { effect(ids) { $0.mask = ClipMask(on: m.on) } },
                                                         remove: { effect(ids) { $0.mask = nil } }),
@@ -713,7 +717,7 @@ struct InspectorView: View {
         if let c = clips.first(where: { $0.greenScreen != nil }), let k = c.greenScreen {
             let have = clips.filter { $0.greenScreen != nil }
             let ids = Set(have.map(\.id))
-            InspectorSection("绿幕抠像", menu: sectionMenu("Green Screen", source: have.count == 1 ? c : nil, targets: have, apply: { $0.greenScreen = $1.greenScreen },
+            InspectorSection("绿幕抠像", menu: sectionMenu(.greenScreen, source: have.count == 1 ? c : nil,
                                                                 resettable: true,
                                                                 reset: k == ChromaKey(on: k.on) ? nil : { effect(ids) { $0.greenScreen = ChromaKey(on: k.on) } },
                                                                 remove: { effect(ids) { $0.greenScreen = nil } }),
@@ -736,7 +740,7 @@ struct InspectorView: View {
         if let c = clips.first(where: { $0.dropShadow != nil }), let sh = c.dropShadow {
             let have = clips.filter { $0.dropShadow != nil }
             let ids = Set(have.map(\.id))
-            InspectorSection("投影", menu: sectionMenu("Drop Shadow", source: have.count == 1 ? c : nil, targets: have, apply: { $0.dropShadow = $1.dropShadow },
+            InspectorSection("投影", menu: sectionMenu(.dropShadow, source: have.count == 1 ? c : nil,
                                                                remove: { effect(ids) { $0.dropShadow = nil } }),
                              accessory: AnyView(CaptionEye(on: sh.on) { effect(ids) { $0.dropShadow?.on.toggle() } })) {
                 Group {
@@ -773,7 +777,7 @@ struct InspectorView: View {
         if let c = clips.first(where: { $0.blend != nil }), let b = c.blend {
             let have = clips.filter { $0.blend != nil }
             let ids = Set(have.map(\.id))
-            InspectorSection("混合模式", menu: sectionMenu("Blend", source: have.count == 1 ? c : nil, targets: have, apply: { $0.blend = $1.blend },
+            InspectorSection("混合模式", menu: sectionMenu(.blend, source: have.count == 1 ? c : nil,
                                                          resettable: true,
                                                          reset: b == ClipBlend(on: b.on) ? nil : { effect(ids) { $0.blend = ClipBlend(on: b.on) } },
                                                          remove: { effect(ids) { $0.blend = nil } }),
@@ -811,40 +815,16 @@ struct InspectorView: View {
         }
     }
 
-    /// The + at the top right: the effects this clip hasn't got, and ones copied from another clip to paste onto it.
-    /// The + at the top right, for one clip or several: each effect is added to the picked clips that haven't got it,
-    /// and an effect copied from a clip is pasted onto them (added where there's none, its values replacing the
-    /// clip's own where there is), as one undo step.
-    private func addEffectButton(_ clips: [Clip], sound: [Clip] = []) -> AddEffectButton {
+    /// Add a default effect only to clips that lack it. Paste can also update an existing effect.
+    private func addEffectButton(_ clips: [Clip], sound: [Clip], paste: InspectorPaste?) -> AddEffectButton {
         let ids = model.project.unlocked(Set((clips + sound).map(\.id)))
         let voices = sound.filter { ids.contains($0.id) }
         let targets = clips.filter { ids.contains($0.id) }
         let footage = targets.filter { $0.kind == .video || $0.kind == .image }
-        let several = targets.count > 1
-        /// Adds (or pastes) on the clips `which` picks, as one step.
-        func each(_ which: [Clip], _ body: @escaping (inout Clip) -> Void) -> () -> Void {
-            let ids = Set(which.map(\.id))
-            return { model.mutate { p in for i in p.clips.indices where ids.contains(p.clips[i].id) { body(&p.clips[i]) } } }
-        }
         func add(_ which: [Clip], lacking: (Clip) -> Bool, _ body: @escaping (inout Clip) -> Void) -> (() -> Void)? {
-            let missing = which.filter(lacking)
-            return missing.isEmpty ? nil : each(missing, body)
+            let missing = Set(which.filter(lacking).map(\.id))
+            return missing.isEmpty ? nil : { effect(missing, body) }
         }
-        /// Paste is offered for one clip that hasn't got the effect, or for several (all of them get it).
-        func paste<V>(_ title: String, _ value: V?, _ which: [Clip], lacking: (Clip) -> Bool,
-                      _ body: @escaping (inout Clip, V) -> Void) -> (String, () -> Void)? {
-            guard let value, !which.isEmpty, several || which.contains(where: lacking) else { return nil }
-            // The sections it brings, open and in view (Paste Grade: Color, Hue/Saturation and Levels).
-            let section = String(title.dropFirst("粘贴".count))
-            let opens = section == "调色" ? ["调色", "色相/饱和度", "色阶"] : [section]
-            let apply = each(which) { body(&$0, value) }
-            return (title, {
-                opens.forEach(InspectorSectionState.open)
-                apply()
-                reveal = opens[0]
-            })
-        }
-        let copiedGrade = model.copiedGrade.flatMap { $0.isEmpty ? nil : $0 }
         /// Added open (however it was left last time there was one), then scrolled to.
         func shown(_ title: String, _ f: (() -> Void)?) -> (() -> Void)? {
             f.map { f in {
@@ -863,19 +843,7 @@ struct InspectorView: View {
             blend: shown("混合模式", add(targets, lacking: { $0.blend == nil }) { $0.blend = ClipBlend() }),
             voiceIsolation: shown("人声隔离", add(voices, lacking: { $0.voiceIsolation == nil }) { $0.voiceIsolation = VoiceIsolation() }),
             equalizer: shown("均衡器", add(voices, lacking: { $0.eq == nil }) { $0.eq = Equalizer() }),
-            pastes: [paste("粘贴调色", copiedGrade, footage, lacking: { $0.grade == nil && $0.hueSaturation == nil && $0.levels == nil }) { c, v in
-                         c.grade = v.color; c.hueSaturation = v.hueSaturation; c.levels = v.levels },
-                     paste("粘贴色相/饱和度", model.sectionCopies["Hue/Saturation"]?.hueSaturation, footage,
-                           lacking: { $0.hueSaturation == nil }) { c, v in c.hueSaturation = v },
-                     paste("粘贴色阶", model.sectionCopies["Levels"]?.levels, footage, lacking: { $0.levels == nil }) { c, v in c.levels = v },
-                     paste("粘贴颗粒", model.sectionCopies["Grain"]?.grain, targets, lacking: { $0.grain == nil }) { c, v in c.grain = v },
-                     paste("粘贴混合模式", model.sectionCopies["Blend"]?.blend, targets, lacking: { $0.blend == nil }) { c, v in c.blend = v },
-                     paste("粘贴遮罩", model.sectionCopies["Mask"]?.mask, targets, lacking: { $0.mask == nil }) { c, v in c.mask = v },
-                     paste("粘贴绿幕抠像", model.sectionCopies["Green Screen"]?.greenScreen, footage,
-                           lacking: { $0.greenScreen == nil }) { c, v in c.greenScreen = v },
-                     paste("粘贴人声隔离", model.sectionCopies["Voice Isolation"]?.voiceIsolation, voices,
-                           lacking: { $0.voiceIsolation == nil }) { c, v in c.voiceIsolation = v },
-                     paste("粘贴均衡器", model.sectionCopies["Equalizer"]?.eq, voices, lacking: { $0.eq == nil }) { c, v in c.eq = v }].compactMap { $0 })
+            paste: paste)
     }
 
     /// The ramp button: on, a starter ramp (100%, easing into the speed in the middle of the clip,
@@ -919,8 +887,7 @@ struct InspectorView: View {
             }
         }
         let done: (Bool) -> Void = { if !$0 { model.commitLive() } }
-        InspectorSection("变换", menu: sectionMenu("Transform", source: clips.count == 1 ? clips[0] : nil, targets: clips,
-                                                         apply: { $0.transform = $1.transform }, resettable: true,
+        InspectorSection("变换", menu: sectionMenu(.transform, source: clips.count == 1 ? clips[0] : nil, resettable: true,
                                                          reset: tf.isIdentity ? nil : {
             model.mutate { p in
                 for i in p.clips.indices where ids.contains(p.clips[i].id) { p.clips[i].transform = nil }
@@ -1190,11 +1157,8 @@ struct InspectorView: View {
         let ids = Set(clips.map(\.id))
         let first = clips[0]
         let maxFade = max(0.1, min(first.duration, 10))
-        InspectorSection(title, menu: sectionMenu(title, source: clips.count == 1 ? first : nil, targets: clips, apply: { t, s in
-            // As long as it fits: a fade is never longer than its clip.
-            t.fadeIn = min(s.fadeIn, t.duration); t.fadeOut = min(s.fadeOut, t.duration)
-            t.fadeInCurve = s.fadeInCurve; t.fadeOutCurve = s.fadeOutCurve
-        }, resettable: true, reset: first.fadeIn > 0 || first.fadeOut > 0 ? {
+        InspectorSection(title, menu: sectionMenu(first.kind == .audio ? .audioFade : .videoFade,
+                                                 source: clips.count == 1 ? first : nil, resettable: true, reset: first.fadeIn > 0 || first.fadeOut > 0 ? {
             let ids = Set(clips.map(\.id))
             model.mutate { p in for i in p.clips.indices where ids.contains(p.clips[i].id) { p.clips[i].fadeIn = 0; p.clips[i].fadeOut = 0 } }
         } : nil), collapsedByDefault: true, marked: first.fadeIn > 0 || first.fadeOut > 0) {
@@ -1270,12 +1234,8 @@ struct InspectorView: View {
                 }
             }
         }
-        InspectorSection("调色", menu: SectionMenu(copy: clips.count == 1 ? { model.sectionCopies["Grade"] = clips[0] } : nil,
-                                                    paste: model.sectionCopies["Grade"].flatMap { s in s.grade == nil ? nil : {
-                                                        let g = s.grade
-                                                        model.mutate { p in for i in p.clips.indices where ids.contains(p.clips[i].id) { p.clips[i].grade = g } }
-                                                    } }, copyable: true,
-                                                    reset: grade.isNeutral ? nil : { once { $0 = ColorGrade() } }, resettable: true,
+        InspectorSection("调色", menu: sectionMenu(.grade, source: clips.count == 1 ? clips[0] : nil, resettable: true,
+                                                    reset: grade.isNeutral ? nil : { once { $0 = ColorGrade() } },
                                                     remove: { model.mutate { p in for i in p.clips.indices where ids.contains(p.clips[i].id) { p.clips[i].grade = nil } } }),
                          accessory: AnyView(CaptionEye(on: !off, action: toggleOff))) {
             HStack(alignment: .top, spacing: 0) {
@@ -1352,16 +1312,18 @@ struct InspectorView: View {
     }
 
     @ViewBuilder private func textSection(_ c: Clip) -> some View {
+        let id = c.id
         let update: (@escaping (inout TextStyle) -> Void) -> Void = { body in
             model.live { p in
-                if let i = p.index(of: c.id) { body(&p.clips[i].text) }
+                if let i = p.index(of: id) { body(&p.clips[i].text) }
             }
         }
-        InspectorSection("文字", menu: sectionMenu("Text", source: c, targets: [c], apply: { t, s in
-            t.text.fontName = s.text.fontName; t.text.bold = s.text.bold; t.text.size = s.text.size; t.text.color = s.text.color
-            t.text.tracking = s.text.tracking
-        })) {
-            TitleTextBox(text: Binding(get: { c.text.string }, set: { s in update { $0.string = s } }))
+        InspectorSection("文字", menu: sectionMenu(.text, source: c)) {
+            // TextEditor reads back each keystroke before the Inspector redraws. Returning
+            // the old clip snapshot here replaces the text and sends the caret to the end.
+            TitleTextBox(text: Binding(get: { model.project.clip(id)?.text.string ?? "" },
+                                       set: { s in update { $0.string = s } }))
+                .id(id)
             // Rows like the rest of the Inspector: icon, name, then the control on the right.
             titleRow("字体", icon: "textformat") {
                 FontPicker(selection: c.text.fontName) { family in update { $0.fontName = family } }
@@ -1407,7 +1369,7 @@ struct InspectorView: View {
                 s.outline = v
             }
         }
-        InspectorSection("描边", menu: sectionMenu("Outline", source: c, targets: [c], apply: { $0.text.outline = $1.text.outline }),
+        InspectorSection("描边", menu: sectionMenu(.outline, source: c),
                          collapsedByDefault: true, marked: c.text.showsOutline,
                          accessory: AnyView(CaptionEye(on: o.on) {
                              model.mutate { p in
@@ -1438,7 +1400,7 @@ struct InspectorView: View {
                 s.shadow = v
             }
         }
-        InspectorSection("阴影", menu: sectionMenu("Shadow", source: c, targets: [c], apply: { $0.text.shadow = $1.text.shadow }),
+        InspectorSection("阴影", menu: sectionMenu(.shadow, source: c),
                          collapsedByDefault: true, marked: c.text.showsShadow,
                          accessory: AnyView(CaptionEye(on: sh.on) {
                              model.mutate { p in
@@ -1515,9 +1477,7 @@ struct InspectorView: View {
             }
         }
         let done: (Bool) -> Void = { if !$0 { model.commitLive() } }
-        InspectorSection("变换", menu: sectionMenu("Title position", source: c, targets: [c], apply: { t, s in
-            t.text.x = s.text.x; t.text.y = s.text.y
-        }, resettable: true, reset: centred ? nil : {
+        InspectorSection("变换", menu: sectionMenu(.titlePosition, source: c, resettable: true, reset: centred ? nil : {
             model.mutate { p in
                 if let i = p.index(of: c.id) {
                     p.clips[i].text.x = 0.5
@@ -1628,7 +1588,7 @@ private struct InspectorSection<Content: View>: View {
     @State private var collapsed: Bool
     private let key: String
     @State private var hovering = false
-    /// The pointer is over the section (its header or what's in it): its ⋯ shows.
+    /// Show the header actions while the pointer is anywhere over the section.
     @State private var inside = false
 
     init(_ title: String, action: (String, () -> Void)? = nil, menu: SectionMenu? = nil, collapsedByDefault: Bool = false,
@@ -1678,9 +1638,10 @@ private struct InspectorSection<Content: View>: View {
                 }
                 if let menu, !menu.isEmpty {
                     if accessory == nil { Spacer(minLength: 0) }
-                    SectionMenuButton(title: title, menu: menu)
-                        // Only while the pointer's over the section, so the headers stay quiet (its place is kept).
+                    SectionActions(title: title, menu: menu)
+                        // Reserve both positions even while hidden.
                         .opacity(inside ? 1 : 0)
+                        .allowsHitTesting(inside)
                         .animation(.easeOut(duration: 0.12), value: inside)
                 } else if let action, !collapsed {
                     TextLink(title: action.0, action: action.1)
@@ -1706,13 +1667,37 @@ private struct InspectorSection<Content: View>: View {
     }
 }
 
-/// ⋯ at the right of a section's title: Copy, Paste, Reset, Remove Effect.
-private struct SectionMenuButton: View {
+/// The trash button and Remove Effect in the menu share the same undoable edit.
+private struct SectionActions: View {
     let title: String
     let menu: SectionMenu
     @State private var hovering = false
+    @State private var hoveringTrash = false
 
     var body: some View {
+        HStack(spacing: 6) {
+            if menu.remove != nil {
+                Button(action: removeEffect) {
+                    Glyph(symbol: "trash", size: 12)
+                        .foregroundStyle(hoveringTrash ? Theme.textDim : Theme.textFaint)
+                        .frame(width: 18, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hoveringTrash = $0 }
+                .accessibilityLabel("移除\(title)")
+                .help("移除\(title)")
+            }
+            options
+        }
+    }
+
+    private func removeEffect() {
+        InspectorSectionState.discardFocus()
+        menu.remove?()
+    }
+
+    private var options: some View {
         Menu {
             if menu.copyable {
                 Button("拷贝\(title)") { menu.copy?() }.disabled(menu.copy == nil)
@@ -1720,7 +1705,7 @@ private struct SectionMenuButton: View {
                 if menu.resettable || menu.remove != nil { Divider() }
             }
             if menu.resettable { Button("重置") { InspectorSectionState.discardFocus(); menu.reset?() }.disabled(menu.reset == nil) }
-            if let remove = menu.remove { Button("移除效果") { InspectorSectionState.discardFocus(); remove() } }
+            if menu.remove != nil { Button("移除效果", action: removeEffect) }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 11, weight: .bold))
@@ -2219,16 +2204,27 @@ private struct LevelsHistogram: View {
     }
 }
 
-/// ⋯ beside the +: the picked clips' properties as a whole.
+private struct InspectorPaste {
+    let section: EditorModel.ClipSection
+    let title: String
+    let action: () -> Void
+}
+
+/// One Paste command matching the current inspector clipboard.
 private struct ClipPropertiesMenu: View {
     @ObservedObject var model: EditorModel
+    let paste: InspectorPaste?
     @State private var hovering = false
 
     var body: some View {
         Menu {
             // (Their shortcuts are the Clip menu's; given here too, they'd run twice.)
             Button("拷贝属性") { model.copyProperties() }.disabled(!model.canCopyProperties)
-            Button("粘贴属性") { model.pasteProperties() }.disabled(!model.canPasteProperties)
+            if let paste {
+                Button(paste.title, action: paste.action)
+            } else {
+                Button("粘贴属性") { model.pasteProperties() }.disabled(!model.canPasteProperties)
+            }
             Divider()
             Button("全部重置") { model.resetProperties() }.disabled(!model.canResetProperties)
             Button("移除所有效果") { model.removeEffects() }.disabled(!model.canRemoveEffects)
@@ -2263,14 +2259,13 @@ private struct AddEffectButton: View {
     /// For sound: grading, masking and sound each in a group of their own.
     var voiceIsolation: (() -> Void)? = nil
     var equalizer: (() -> Void)? = nil
-    /// Effects copied from another clip, to paste onto this one.
-    var pastes: [(String, () -> Void)] = []
+    let paste: InspectorPaste?
     @State private var hovering = false
 
     var body: some View {
         let look = grade != nil || hueSaturation != nil || levels != nil || grain != nil
         let layered = mask != nil || greenScreen != nil || blend != nil
-        if look || layered || voiceIsolation != nil || equalizer != nil || !pastes.isEmpty {
+        if look || layered || voiceIsolation != nil || equalizer != nil {
             Menu {
                 if let grade { Button("调色", action: grade) }
                 if let hueSaturation { Button("色相/饱和度", action: hueSaturation) }
@@ -2286,9 +2281,9 @@ private struct AddEffectButton: View {
                     if let voiceIsolation { Button("人声隔离", action: voiceIsolation) }
                     if let equalizer { Button("均衡器", action: equalizer) }
                 }
-                if !pastes.isEmpty {
+                if let paste, paste.section.isEffect {
                     Divider()
-                    ForEach(pastes.indices, id: \.self) { i in Button(pastes[i].0, action: pastes[i].1) }
+                    Button(paste.title, action: paste.action)
                 }
             } label: {
                 Image(systemName: "plus")

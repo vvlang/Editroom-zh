@@ -24,7 +24,7 @@ final class Workspace: ObservableObject {
         var slots = persists ? (UserDefaults.standard.stringArray(forKey: Self.tabsKey) ?? [""]) : [""]
         if slots.isEmpty { slots = [""] }
         let front = slots.firstIndex(of: UserDefaults.standard.string(forKey: Self.activeKey) ?? "") ?? 0
-        let models = slots.enumerated().map { EditorModel(slot: $0.element, background: $0.offset != front) }
+        let models = slots.enumerated().map { EditorModel(slot: $0.element, background: $0.offset != front, atLaunch: true) }
         tabs = models
         active = models[front]
         watchActive()
@@ -58,6 +58,19 @@ final class Workspace: ObservableObject {
 
     func selectNext() { step(1) }
     func selectPrevious() { step(-1) }
+
+    var canReorderTabs: Bool { tabs.count > 1 && !locked }
+
+    /// Change the order without suspending or switching the active project.
+    func moveTab(_ model: EditorModel, toSlot target: String) {
+        guard canReorderTabs, let from = tabs.firstIndex(where: { $0 === model }),
+              let to = tabs.firstIndex(where: { $0.slot == target }), from != to else { return }
+        var order = tabs
+        order.remove(at: from)
+        order.insert(model, at: to)
+        tabs = order
+        remember()
+    }
 
     private func step(_ by: Int) {
         guard tabs.count > 1, let i = tabs.firstIndex(where: { $0 === active }) else { return }

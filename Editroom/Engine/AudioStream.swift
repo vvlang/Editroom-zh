@@ -177,6 +177,8 @@ final class AudioStream: @unchecked Sendable {
     private var lanes: [UUID: Lane] = [:]
     /// Pre-attached idle renderers so dragging a clip onto a brand-new audio track while playing never calls
     /// `synchronizer.addRenderer` mid-playback (which briefly interrupts every other track).
+    /// Keep them attached but idle. Enqueuing silence on every spare makes
+    /// the synchronizer stop each one on pause, delaying the next Play.
     private static let sparePoolSize = 6
     private var spareRenderers: [AVSampleBufferAudioRenderer] = []
     /// Which tracks are heard (muted and unsoloed ones aren't); a track not listed is.
@@ -515,18 +517,6 @@ final class AudioStream: @unchecked Sendable {
         }
     }
 
-    /// Pre-warms idle spare renderers and empty lanes with a 5ms silent buffer so their CoreAudio
-    /// output queues are already initialized if a clip is dragged onto them mid-playback.
-    private func warmIdleRenderers(at start: CMTime) {
-        guard let warmup = Self.makeSilentWarmupBuffer(at: start) else { return }
-        for r in spareRenderers where r.isReadyForMoreMediaData {
-            r.enqueue(warmup)
-        }
-        for lane in lanes.values where lane.tracks.isEmpty && lane.renderer.isReadyForMoreMediaData {
-            lane.renderer.enqueue(warmup)
-        }
-    }
-
     /// Starts the sound at timeline time `t`, heard from host time `host` (the picture starts then too).
     /// `onHostReady` is invoked with the actual `startHost` passed to `synchronizer.setRate(1, ...)` so the
     /// picture player can lock onto the exact same host time even if cold audio decoding pushed `startHost` forward.
@@ -573,7 +563,6 @@ final class AudioStream: @unchecked Sendable {
                     t.resume()
                 }
                 self.pump()
-                self.warmIdleRenderers(at: start)
                 return
             }
 
@@ -621,7 +610,6 @@ final class AudioStream: @unchecked Sendable {
                 self.timerRunning = true
                 t.resume()
             }
-            self.warmIdleRenderers(at: start)
         }
     }
 
@@ -833,44 +821,6 @@ final class AudioStream: @unchecked Sendable {
                 lane.held = (stamped, media + feed.offset, media, length)
             }
         }
-    }
-
-    /// Creates a tiny (256-sample, ~5ms) all-zero 48kHz stereo float32 buffer to pre-warm idle renderers.
-    private static func makeSilentWarmupBuffer(at pts: CMTime) -> CMSampleBuffer? {
-        let frames = 256
-        var asbd = AudioStreamBasicDescription(
-            mSampleRate: 48000,
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: 8,
-            mFramesPerPacket: 1,
-            mBytesPerFrame: 8,
-            mChannelsPerFrame: 2,
-            mBitsPerChannel: 32,
-            mReserved: 0
-        )
-        var fmt: CMAudioFormatDescription?
-        guard CMAudioFormatDescriptionCreate(allocator: kCFAllocatorDefault, asbd: &asbd,
-                                             layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil,
-                                             extensions: nil, formatDescriptionOut: &fmt) == noErr,
-              let fmt else { return nil }
-        let byteCount = frames * Int(asbd.mBytesPerFrame)
-        var block: CMBlockBuffer?
-        guard CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: nil,
-                                                 blockLength: byteCount, blockAllocator: kCFAllocatorDefault,
-                                                 customBlockSource: nil, offsetToData: 0, dataLength: byteCount,
-                                                 flags: kCMBlockBufferAssureMemoryNowFlag,
-                                                 blockBufferOut: &block) == kCMBlockBufferNoErr,
-              let block,
-              CMBlockBufferFillDataBytes(with: 0, blockBuffer: block, offsetIntoDestination: 0,
-                                         dataLength: byteCount) == kCMBlockBufferNoErr else { return nil }
-        var sample: CMSampleBuffer?
-        guard CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: kCFAllocatorDefault,
-                                                                   dataBuffer: block, formatDescription: fmt,
-                                                                   sampleCount: frames, presentationTimeStamp: pts,
-                                                                   packetDescriptions: nil,
-                                                                   sampleBufferOut: &sample) == noErr else { return nil }
-        return sample
     }
 
     /// True when every 32-bit float PCM sample in the buffer is exact digital zero (e.g. empty timeline gaps).

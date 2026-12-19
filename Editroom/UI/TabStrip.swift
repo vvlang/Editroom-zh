@@ -6,6 +6,8 @@ import AppKit
 /// fit, they shrink evenly and their names are cut short. One project shows just its name.
 struct TabStrip: View {
     @ObservedObject var workspace: Workspace
+    @State private var frames: [String: CGRect] = [:]
+    @GestureState private var drag: TabDrag?
 
     /// Narrower than this, tabs are put in the "more tabs" menu instead.
     static let minTab: CGFloat = 84
@@ -23,16 +25,79 @@ struct TabStrip: View {
                 }
                 TabRow(minTab: Self.minTab, spacing: Self.spacing) {
                     ForEach(shown, id: \.slot) { model in
+                        let moving = drag?.source == model.slot
                         TabItem(model: model, active: model === workspace.active, single: tabs.count == 1,
+                                moving: moving, reorder: reorder(model),
                                 select: { workspace.select(model) },
                                 close: { workspace.close(model) },
                                 closeOthers: tabs.count > 1 ? { workspace.closeOthers(than: model) } : nil)
+                            .offset(x: drag?.offsets[model.slot] ?? 0)
+                            .animation(moving || drag == nil ? nil : .easeInOut(duration: 0.13), value: drag?.target)
+                            // Measure the original slots, outside the moving content.
+                            .background {
+                                GeometryReader { geo in
+                                    Color.clear.preference(key: TabFrames.self,
+                                                           value: [model.slot: geo.frame(in: .named("tabRow"))])
+                                }
+                            }
+                            .zIndex(moving ? 1 : 0)
                     }
                     NewTabButton { workspace.newTab() }
                 }
+                .coordinateSpace(name: "tabRow")
+                .onPreferenceChange(TabFrames.self) { frames = $0 }
             }
         }
         .frame(height: 28)
+    }
+
+    private func reorder(_ model: EditorModel) -> some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .global)
+            .updating($drag) { value, state, _ in
+                guard workspace.canReorderTabs else { return }
+                state = TabDrag(source: model.slot, dx: value.translation.width, frames: frames)
+            }
+            .onEnded { value in
+                if let drop = TabDrag(source: model.slot, dx: value.translation.width, frames: frames) {
+                    workspace.moveTab(model, toSlot: drop.target)
+                }
+            }
+    }
+
+    private struct TabFrames: PreferenceKey {
+        static let defaultValue: [String: CGRect] = [:]
+        static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+            value.merge(nextValue()) { _, new in new }
+        }
+    }
+
+    /// Preview the gap as the dragged edge crosses each neighbor's midpoint. Keep the
+    /// layout and project order unchanged until release, even when tab widths differ.
+    struct TabDrag {
+        let source: String
+        let target: String
+        private(set) var offsets: [String: CGFloat] = [:]
+
+        init?(source: String, dx: CGFloat, frames: [String: CGRect]) {
+            guard frames.count > 1, let start = frames[source] else { return nil }
+            self.source = source
+            let bounds = frames.values.reduce(CGRect.null) { $0.union($1) }
+            let shift = min(bounds.maxX - start.maxX, max(bounds.minX - start.minX, dx))
+            offsets[source] = shift
+            let gap = start.width + TabStrip.spacing
+            var destination = source
+            var furthest: CGFloat = 0
+            for (slot, frame) in frames {
+                let distance = shift > 0 ? frame.midX - start.maxX : start.minX - frame.midX
+                guard distance > 0, distance < abs(shift) else { continue }
+                offsets[slot] = shift > 0 ? -gap : gap
+                if distance > furthest {
+                    destination = slot
+                    furthest = distance
+                }
+            }
+            target = destination
+        }
     }
 
     /// The tabs that fit, keeping the one in front, and the rest for the menu.
@@ -136,10 +201,12 @@ private struct TabRow: Layout {
     }
 }
 
-private struct TabItem: View {
+private struct TabItem<Reorder: Gesture>: View {
     @ObservedObject var model: EditorModel
     let active: Bool
     let single: Bool
+    let moving: Bool
+    let reorder: Reorder
     let select: () -> Void
     let close: () -> Void
     let closeOthers: (() -> Void)?
@@ -149,25 +216,31 @@ private struct TabItem: View {
         // The only tab shows × on hover (closing its project), unless it's already empty.
         let closable = !single || !model.isBlank
         let showsClose = closable && (single ? hovering : active || hovering)
-        HStack(spacing: 6) {
-            Text(model.title)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(active && !single ? Theme.text : Theme.textDim)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            if model.showsUnsaved {
-                Circle().fill(active ? Theme.textDim : Theme.textFaint).frame(width: 5, height: 5)
+        HStack(spacing: 0) {
+            // Start drags on the label, leaving the close button its own mouse tracking.
+            HStack(spacing: 6) {
+                Text(model.title)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(active && !single ? Theme.text : Theme.textDim)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if model.showsUnsaved {
+                    Circle().fill(active ? Theme.textDim : Theme.textFaint).frame(width: 5, height: 5)
+                }
             }
+            .padding(.leading, 13)
+            .padding(.trailing, closable ? 6 : 13)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .gesture(reorder)
             if closable {
                 // Room for × kept on every tab, so a tab doesn't change width as it's hovered.
                 TabCloseButton(action: close)
                     .opacity(showsClose ? 1 : 0)
                     .allowsHitTesting(showsClose)
+                    .padding(.trailing, 6)
             }
         }
-        .padding(.leading, 13)
-        .padding(.trailing, closable ? 6 : 13)
-        .frame(maxHeight: .infinity)
         .background(Capsule().fill(fill))
         .contentShape(Capsule())
         .onTapGesture(perform: select)
@@ -182,6 +255,7 @@ private struct TabItem: View {
 
     private var fill: Color {
         if single { return .clear }
+        if moving { return Theme.raised }
         if active { return Theme.ink.opacity(0.13) }
         return hovering ? Theme.ink.opacity(0.06) : .clear
     }

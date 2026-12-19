@@ -285,8 +285,12 @@ struct EditroomApp: App {
                     .disabled(!model.canDuplicate)
                 Button("定格帧") { model.freezeFrame() }.keyboardShortcut(keys.menu(.freezeFrame))
                     .disabled(!model.canFreezeFrame)
-                Button("倒放") { model.reverseSelection() }.keyboardShortcut(keys.menu(.reverse))
-                    .disabled(!model.canReverse)
+                Group {
+                    Button("倒放") { model.reverseSelection() }.keyboardShortcut(keys.menu(.reverse))
+                        .disabled(!model.canReverse)
+                    Button("编组倒放") { model.reverseSelection(asGroup: true) }
+                        .disabled(!model.canReverseAsGroup)
+                }
                 Divider()
                 Button("拷贝属性") { model.copyProperties() }
                     .keyboardShortcut(keys.menu(.copyProperties))

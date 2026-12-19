@@ -211,12 +211,11 @@ final class EditorModel: ObservableObject {
     private(set) var needsRestore: Bool
     private var rebuildOnWake = false
 
-    init(slot: String = "", background: Bool = false) {
+    init(slot: String = "", background: Bool = false, atLaunch: Bool = false) {
         self.slot = slot
         isBackground = background
         let args = CommandLine.arguments
-        needsRestore = !args.contains("--selftest") && !args.contains("--open")
-        defer { sourcePreview.engine = engine }
+        needsRestore = atLaunch && !args.contains("--selftest") && !args.contains("--open")
         engine.onEnded = { [weak self] in
             guard let self else { return }
             if self.loop, self.project.duration > 0 {
@@ -262,8 +261,9 @@ final class EditorModel: ObservableObject {
         Task {
             await BaseVideo.load()
             self.setNeedsRebuild()
+            // New tabs start blank. Only the initial workspace handles launch arguments and restoration.
+            guard atLaunch else { return }
             // `--open <project.room>` loads a project at launch.
-            let args = CommandLine.arguments
             if let i = args.firstIndex(of: "--open"), args.count > i + 1 {
                 self.open(url: URL(fileURLWithPath: args[i + 1]))
                 if let j = args.firstIndex(of: "--seek"), args.count > j + 1, let t = Double(args[j + 1]) {
@@ -337,8 +337,7 @@ final class EditorModel: ObservableObject {
                     try? await Task.sleep(nanoseconds: 4_000_000_000)
                     // The made-ahead frames for what's on the timeline, unless testing without them.
                     let made = Date()
-                    let videos = Set(self.project.clips.filter { $0.kind == .video }.compactMap(\.assetID))
-                    while !args.contains("exact"), !videos.allSatisfy({ self.media.scrubCache.has($0) }), Date().timeIntervalSince(made) < 120 {
+                    while !args.contains("exact"), self.media.scrubCache.isPreparing, Date().timeIntervalSince(made) < 120 {
                         try? await Task.sleep(nanoseconds: 100_000_000)
                     }
                     FileHandle.standardError.write(String(format: "SCRUB frames ready after %.1fs\n", Date().timeIntervalSince(made)).data(using: .utf8)!)
@@ -355,7 +354,7 @@ final class EditorModel: ObservableObject {
                     }
                     let secs = Date().timeIntervalSince(t0)
                     let stop = Date()
-                    while abs(self.engine.shownTime - self.playhead) > 1.5 / self.project.fps, Date().timeIntervalSince(stop) < 3 {
+                    while abs(self.engine.shownTime - self.playhead) > self.engine.frameTolerance, Date().timeIntervalSince(stop) < 3 {
                         try? await Task.sleep(nanoseconds: 2_000_000)
                     }
                     FileHandle.standardError.write(String(format: "SCRUB %@: viewer updated %.0f times a second, exact frame %.0f ms after stopping (shown %.3f, playhead %.3f)\n",
@@ -390,7 +389,7 @@ final class EditorModel: ObservableObject {
                         let t = d * (0.1 + 0.8 * Double((i * 7) % 24) / 24)
                         let asked = Date()
                         if exact { self.seek(to: t) } else { self.scrub(to: t) }
-                        while abs(self.engine.shownTime - self.playhead) > (exact ? 1.5 / self.project.fps : 0.8), Date().timeIntervalSince(asked) < 2 {
+                        while abs(self.engine.shownTime - self.playhead) > self.engine.frameTolerance, Date().timeIntervalSince(asked) < 2 {
                             try? await Task.sleep(nanoseconds: 1_000_000)
                         }
                         waits.append(Date().timeIntervalSince(asked) * 1000)
@@ -436,16 +435,23 @@ final class EditorModel: ObservableObject {
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                     ThemeStore.shared.theme = theme
                 }
-                // `--scrub-test` (testing): how long a hover-scrub frame takes once the strips are made.
-                if args.contains("--scrub-test") {
-                    try? await Task.sleep(nanoseconds: 12_000_000_000)
-                    for a in self.project.assets where a.kind == .video {
-                        var hits = 0
-                        let t0 = CACurrentMediaTime()
-                        for i in 0...100 where self.media.instantFrame(asset: a, at: Double(i) / 100) != nil { hits += 1 }
-                        let ms = (CACurrentMediaTime() - t0) * 1000 / 101
-                        FileHandle.standardError.write("SCRUB \(a.name) \(hits)/101 frames ready, \(String(format: "%.2f", ms)) ms each\n".data(using: .utf8)!)
+                // Exercise the same preview requests as a fast pass across a media tile.
+                if args.contains("--hover-test"), let asset = self.project.assets.first(where: { $0.kind == .video }) {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    let owner = UUID(), preview = self.sourcePreview
+                    var frames = 0, mismatches = 0, target = 0.0
+                    for i in 0..<120 {
+                        target = asset.duration * Double(i < 60 ? i : 120 - i) / 61
+                        preview.hover(asset, at: target, media: self.media, owner: owner) { [weak preview] image in
+                            frames += 1
+                            if preview?.current?.image !== image { mismatches += 1 }
+                        }
+                        try? await Task.sleep(nanoseconds: 16_000_000)
                     }
+                    try? await Task.sleep(nanoseconds: 400_000_000)
+                    let landed = preview.current?.time == target
+                    preview.endHover(owner: owner)
+                    FileHandle.standardError.write(Data("HOVER frames=\(frames) mismatches=\(mismatches) landed=\(landed)\n".utf8))
                 }
                 // `--media-menu header|empty` (testing): right-click the Media panel's header or the space under its list.
                 if let k = args.firstIndex(of: "--media-menu"), args.count > k + 1,
@@ -690,7 +696,9 @@ final class EditorModel: ObservableObject {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         // Test launches (`--open`, `--selftest`) keep theirs apart, so they never touch a real tab's.
         let args = CommandLine.arguments
-        if args.contains("--open") || args.contains("--selftest") { return dir.appendingPathComponent("Untitled (test).room") }
+        if args.contains("--open") || args.contains("--selftest") {
+            return dir.appendingPathComponent(slot.isEmpty ? "Untitled (test).room" : "Untitled (test) \(slot).room")
+        }
         return dir.appendingPathComponent(slot.isEmpty ? "Untitled.room" : "Untitled \(slot).room")
     }
 
@@ -709,8 +717,8 @@ final class EditorModel: ObservableObject {
     /// The tab is closed for good: what it kept for next time goes.
     func forgetSlot() {
         try? FileManager.default.removeItem(at: recoveryURL)
-        UserDefaults.standard.removeObject(forKey: slotKey("lastSession"))
-        UserDefaults.standard.removeObject(forKey: slotKey("recoveryFor"))
+        lastSession = nil
+        recoveryFor = nil
         autosaveTimer?.invalidate()
         autosaveTimer = nil
     }
@@ -1287,18 +1295,17 @@ final class EditorModel: ObservableObject {
         guard let t else {
             if skimTime != nil {
                 skimTime = nil
-                if !isPlaying { engine.seek(to: playhead) }
+                settleWork?.cancel()
+                if !isPlaying { engine.returnFromSkim(to: playhead, cache: media.scrubCache) }
             }
             return
         }
+        sourcePreview.endHover()
         guard skimming, !isPlaying, project.duration > 0 else { return }
         let time = min(max(0, project.snapFrame(t)), project.duration)
         guard time != skimTime else { return }
         skimTime = time
-        if !engine.showScrubFrame(at: time, cache: media.scrubCache) {
-            engine.seek(to: time, fast: true)
-        }
-        settleSoon()
+        previewScrub(at: time)
         scrubSound(at: time)
     }
 
@@ -1355,11 +1362,12 @@ final class EditorModel: ObservableObject {
         playhead = project.snapFrame(raw)
         // Skip a redundant exact seek when the viewer is already showing the paused frame — avoids flushing
         // the hardware decoder and re-decoding from the previous keyframe on large 4K long-GOP files.
-        if abs(engine.shownTime - playhead) > 1.5 / max(project.fps, 1) || engine.seekInFlight {
+        if abs(engine.shownTime - playhead) > engine.frameTolerance || engine.seekInFlight {
             engine.seek(to: playhead)
         } else {
             engine.setPausedTime(playhead)
         }
+        engine.prepareScrub(at: playhead, cache: media.scrubCache)
         if audioScrub { scrubber.prepare(project: project, media: media) }
     }
 
@@ -1369,32 +1377,38 @@ final class EditorModel: ObservableObject {
         settleWork?.cancel()
         engine.endScrubFrames()
         if isPlaying {
+            startOnTick = false
             engine.pause()
             isPlaying = false
         }
         playhead = max(0, project.snapFrame(time))
         engine.seek(to: playhead)
+        engine.prepareScrub(at: playhead, cache: media.scrubCache)
     }
 
-    /// Moving the playhead by dragging it: the viewer keeps up with the nearest frame it can show at
-    /// once, and the exact frame follows when the drag rests for a moment or stops.
+    /// Only moving drags use the proxy. A click and the end of a drag go directly
+    /// to the exact player frame without first presenting a different picture.
     func scrub(to time: Double) {
         sourcePreview.clear()
         skimTime = nil
         if isPlaying {
+            startOnTick = false
             engine.pause()
             isPlaying = false
         }
         playhead = max(0, project.snapFrame(time))
-        // A frame from the made-ahead ones at once if they're there; the player's own seek otherwise.
-        if !engine.showScrubFrame(at: playhead, cache: media.scrubCache) {
-            engine.endScrubFrames()
-            engine.seek(to: playhead, fast: true)
+        previewScrub(at: playhead)
+    }
+
+    private func previewScrub(at time: Double) {
+        settleWork?.cancel()
+        if engine.showScrubFrame(at: time, cache: media.scrubCache) {
+            engine.scheduleAudioPrime(at: time)
+            settleSoon()
         } else {
-            // Prime audio directly at the scrubbed playhead so pressing Play right after scrubbing is already ready.
-            engine.scheduleAudioPrime(at: playhead, delay: 0.035)
+            engine.endScrubFrames()
+            engine.seek(to: time, primeAudio: false)
         }
-        settleSoon()
     }
 
     /// Live-previews a paused edit at `time` (used while dragging keyframe/ramp graph dots): refreshes
@@ -1410,7 +1424,7 @@ final class EditorModel: ObservableObject {
         rebuildNow(refreshPlayer: false)
         if !engine.showScrubFrame(at: playhead, cache: media.scrubCache) {
             engine.endScrubFrames()
-            engine.seek(to: playhead, fast: moved)
+            engine.seek(to: playhead, primeAudio: !moved)
         }
     }
 
@@ -1434,7 +1448,6 @@ final class EditorModel: ObservableObject {
 
     /// The exact frame once scrubbing or skimming rests (the playhead's, or the skimmer's).
     private func settleSoon() {
-        settleWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.isPlaying else { return }
             self.engine.endScrubFrames()
@@ -2546,39 +2559,81 @@ final class EditorModel: ObservableObject {
 
     // MARK: Reverse
 
-    /// Plays the selected clip (and its linked audio) backwards, straight away and at any length:
-    /// the picture is read backwards from the original file as it plays, and the sound is reversed
-    /// once per file in the background (a fraction of a second for most). Reversing again plays
-    /// it forwards.
-    func reverseSelection() {
-        guard let c = project.clips.first(where: { selection.contains($0.id) && $0.playsSource && !project.isLocked($0.trackID) }) else { return }
-        let group = project.unlocked(project.linked([c.id]))
+    private var reverseTargets: [Clip] {
+        let ids = project.unlocked(project.linked(project.unlocked(selection)))
+        return project.clips.filter { ids.contains($0.id) && $0.playsSource }
+    }
 
-        // Older projects reversed into a copy of the file: point back at the original footage.
-        if c.reversedFrom != nil {
-            mutate { p in
-                for i in p.clips.indices where group.contains(p.clips[i].id) {
-                    guard let from = p.clips[i].reversedFrom else { continue }
+    var reverseTitle: String {
+        let clips = reverseTargets
+        if clips.isEmpty || clips.allSatisfy({ !$0.isReversed }) { return "倒放" }
+        return clips.allSatisfy(\.isReversed) ? "正向播放" : "切换倒放"
+    }
+
+    /// Reflect the entire range in time, keeping track assignments, gaps and linked offsets.
+    /// Never split a locked pair or overwrite a clip outside the selection.
+    private func mirroredSelection() -> [UUID: Clip]? {
+        let ids = project.linked(selection)
+        guard ids.count > 1, project.unlocked(ids) == ids else { return nil }
+        let clips = project.clips.filter { ids.contains($0.id) }
+        guard let first = clips.map(\.start).min(), let last = clips.map(\.end).max() else { return nil }
+        var changes: [UUID: Clip] = [:]
+        var moved = false
+        for var clip in clips {
+            let start = first + (last - clip.end)
+            if abs(start - clip.start) > 1e-6 { moved = true }
+            clip.start = start
+            changes[clip.id] = clip
+        }
+        guard moved, project.fits(changes) else { return nil }
+        // Keep transitions at the cuts. After reflection an interior cut leads into
+        // the former left clip, and a cut at the range start leads into the new first clip.
+        for clip in clips where clip.transitionIn != nil { changes[clip.id]?.transitionIn = nil }
+        for clip in clips where clip.transitionIn != nil {
+            if let before = project.previous(touching: clip), ids.contains(before.id) {
+                changes[before.id]?.transitionIn = clip.transitionIn
+            } else if let atCut = changes.values.first(where: {
+                $0.trackID == clip.trackID && abs($0.start - clip.start) < 1e-6
+            }) {
+                changes[atCut.id]?.transitionIn = clip.transitionIn
+            } else {
+                changes[clip.id]?.transitionIn = clip.transitionIn
+            }
+        }
+        return changes
+    }
+
+    var canReverseAsGroup: Bool { selection.count > 1 && mirroredSelection() != nil }
+
+    func reverseSelection(asGroup: Bool = false) {
+        let targets = reverseTargets
+        let changes: [UUID: Clip]
+        if asGroup {
+            guard let moved = mirroredSelection() else { return }
+            changes = moved
+        } else {
+            guard !targets.isEmpty else { return }
+            changes = [:]
+        }
+        let ids = Set(targets.map(\.id))
+        let audio = Set(targets.filter { $0.kind == .audio && !$0.isReversed }.compactMap(\.assetID))
+        for id in audio { media.prepareReversedAudio(id) }
+        mutate { p in
+            for i in p.clips.indices {
+                let id = p.clips[i].id
+                if let moved = changes[id] { p.clips[i] = moved }
+                guard ids.contains(id) else { continue }
+                let m = p.clips[i]
+                if let from = m.reversedFrom {
+                    // Older projects reversed into a copy of the file.
                     p.clips[i].assetID = from.assetID
                     p.clips[i].sourceStart = from.sourceStart
                     p.clips[i].reversedFrom = nil
+                } else if let length = p.asset(m.assetID)?.duration {
+                    p.clips[i].sourceStart = max(0, length - (m.sourceStart + m.sourceLength))
+                    p.clips[i].ramp = m.ramp?.mirrored(length: length)
+                    p.clips[i].reversed = m.playsBackwards ? nil : true
                 }
-            }
-            return
-        }
-
-        let backwards = !c.playsBackwards
-        for m in project.clips where group.contains(m.id) && m.kind == .audio && backwards {
-            if let id = m.assetID { media.prepareReversedAudio(id) }
-        }
-        mutate { p in
-            for i in p.clips.indices where group.contains(p.clips[i].id) && p.clips[i].playsSource && p.clips[i].reversedFrom == nil {
-                guard let length = p.asset(p.clips[i].assetID)?.duration else { continue }
-                let m = p.clips[i]
-                // The same stretch of the file, measured from the other end.
-                p.clips[i].sourceStart = max(0, length - (m.sourceStart + m.sourceLength))
-                p.clips[i].ramp = m.ramp?.mirrored(length: length)
-                p.clips[i].reversed = backwards ? true : nil
             }
         }
     }
@@ -2603,8 +2658,13 @@ final class EditorModel: ObservableObject {
 
     // MARK: Copy and paste properties
 
-    /// A clip's properties copied (⌥⌘C): the clip itself, and its sound when it's a video with its own.
-    @Published private(set) var copiedProperties: (picture: Clip?, sound: Clip?)?
+    /// Copying properties, a grade or a single inspector section replaces the previous settings.
+    /// Copying timeline clips has its own clipboard.
+    private enum InspectorCopy {
+        case properties(picture: Clip?, sound: Clip?)
+        case section(SectionCopy)
+    }
+    @Published private var inspectorCopy: InspectorCopy?
 
     /// The picked clip to copy from: one clip (a video and its own sound count as one).
     private var propertiesSource: (picture: Clip?, sound: Clip?)? {
@@ -2616,30 +2676,33 @@ final class EditorModel: ObservableObject {
     }
 
     var canCopyProperties: Bool { propertiesSource != nil }
-    var canPasteProperties: Bool { copiedProperties != nil && !project.unlocked(selection).isEmpty }
+    var canPasteProperties: Bool {
+        guard case let .properties(picture, sound) = inspectorCopy else { return false }
+        return unlockedSelection.contains { $0.kind == .audio ? sound != nil : picture != nil }
+    }
 
     func copyProperties() {
         guard let s = propertiesSource else { return }
-        copiedProperties = s
+        inspectorCopy = .properties(picture: s.picture, sound: s.sound)
     }
 
     /// Everything about how a clip looks and sounds onto every picked clip it fits, as one undo step: Transform, Color,
     /// Hue/Saturation, Levels, Mask, Green Screen, fades and volume. Not speed (it would change lengths) or transitions.
     func pasteProperties() {
-        guard let copied = copiedProperties else { return }
+        guard case let .properties(picture, sound) = inspectorCopy else { return }
         let ids = project.unlocked(selection)
         guard !ids.isEmpty else { return }
         mutate { p in
             for i in p.clips.indices where ids.contains(p.clips[i].id) {
                 var c = p.clips[i]
                 if c.kind == .audio {
-                    guard let s = copied.sound else { continue }
+                    guard let s = sound else { continue }
                     c.gainDB = s.gainDB
                     c.fadeIn = min(s.fadeIn, c.duration); c.fadeOut = min(s.fadeOut, c.duration)
                     c.fadeInCurve = s.fadeInCurve; c.fadeOutCurve = s.fadeOutCurve
                     c.voiceIsolation = s.voiceIsolation
                     c.eq = s.eq
-                } else if let s = copied.picture {
+                } else if let s = picture {
                     c.fadeIn = min(s.fadeIn, c.duration); c.fadeOut = min(s.fadeOut, c.duration)
                     c.fadeInCurve = s.fadeInCurve; c.fadeOutCurve = s.fadeOutCurve
                     if c.isTransformable, s.isTransformable {
@@ -2719,9 +2782,142 @@ final class EditorModel: ObservableObject {
         }
     }
 
-    /// A section's values copied from a clip (its ⋯ menu), by the section's name: the whole clip is kept, and pasting
-    /// takes from it only what that section shows.
-    @Published var sectionCopies: [String: Clip] = [:]
+    // MARK: Inspector clipboard
+
+    /// A destination can accept a section even before the effect has been added.
+    enum ClipSection: String {
+        case grade = "Grade", hueSaturation = "Hue/Saturation", levels = "Levels", grain = "Grain"
+        case mask = "Mask", greenScreen = "Green Screen", dropShadow = "Drop Shadow", blend = "Blend"
+        case voiceIsolation = "Voice Isolation", equalizer = "Equalizer"
+        case playback = "Playback", transform = "Transform", videoFade = "Video fade", audioFade = "Audio fade"
+        case solid = "Solid", text = "Text", outline = "Outline", shadow = "Shadow", titlePosition = "Title Position"
+
+        var isEffect: Bool {
+            switch self {
+            case .grade, .hueSaturation, .levels, .grain, .mask, .greenScreen, .dropShadow, .blend, .voiceIsolation, .equalizer:
+                return true
+            default: return false
+            }
+        }
+
+        func accepts(_ clip: Clip) -> Bool {
+            switch self {
+            case .grade, .hueSaturation, .levels, .greenScreen: clip.kind == .video || clip.kind == .image
+            case .grain, .mask, .dropShadow, .blend, .transform: clip.isTransformable
+            case .voiceIsolation, .equalizer, .audioFade: clip.kind == .audio
+            case .videoFade: clip.kind != .audio
+            case .playback: clip.playsSource
+            case .solid: clip.kind == .solid
+            case .text, .outline, .shadow, .titlePosition: clip.kind == .text
+            }
+        }
+    }
+
+    private struct SectionCopy {
+        let section: ClipSection
+        let source: Clip
+        /// Playback can include the volume of the video's linked sound.
+        var volume: Double?
+        /// Copy Grade in the Clip menu includes Hue/Saturation and Levels.
+        /// Copying just the Grade section leaves those independent sections alone.
+        var wholeGrade = false
+    }
+
+    private var copiedSection: SectionCopy? {
+        guard case let .section(copy) = inspectorCopy else { return nil }
+        return copy
+    }
+
+    func copySection(_ section: ClipSection, from source: Clip, sound: Clip? = nil) {
+        let volume = section == .playback ? (sound ?? (source.kind == .audio ? source : nil))?.gainDB : nil
+        inspectorCopy = .section(SectionCopy(section: section, source: source, volume: volume))
+    }
+
+    func hasSectionCopy(_ section: ClipSection) -> Bool { copiedSection?.section == section }
+
+    private var unlockedSelection: [Clip] {
+        let ids = project.unlocked(selection)
+        return project.clips.filter { ids.contains($0.id) }
+    }
+
+    var pasteableSection: ClipSection? {
+        guard let section = copiedSection?.section, unlockedSelection.contains(where: section.accepts) else { return nil }
+        return section
+    }
+
+    /// A whole grade may contain only Hue/Saturation or Levels. Reveal the first section that will exist.
+    func pastedSections(_ section: ClipSection) -> [ClipSection] {
+        guard section == .grade, let copy = copiedSection, copy.wholeGrade else { return [section] }
+        var sections: [ClipSection] = []
+        if copy.source.grade != nil { sections.append(.grade) }
+        if copy.source.hueSaturation != nil { sections.append(.hueSaturation) }
+        if copy.source.levels != nil { sections.append(.levels) }
+        return sections
+    }
+
+    /// Resolve the current selection on paste, including both existing and missing effects.
+    func pasteSection(_ section: ClipSection) {
+        guard let copy = copiedSection, copy.section == section else { return }
+        let ids = Set(unlockedSelection.filter(section.accepts).map(\.id))
+        guard !ids.isEmpty else { return }
+        let source = copy.source
+        if section == .playback {
+            let group = project.unlocked(project.linked(ids))
+            let sticky = self.sticky
+            mutate { p in
+                // A ramp belongs to the source footage. Paste the steady speed as the Speed field does.
+                p.retime(ids: group, sticky: sticky) { $0.speed = source.speed; $0.ramp = nil }
+                if let volume = copy.volume {
+                    for i in p.clips.indices where ids.contains(p.clips[i].id) && p.clips[i].kind == .audio {
+                        p.clips[i].gainDB = volume
+                    }
+                }
+            }
+            return
+        }
+        mutate { p in
+            for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                var clip = p.clips[i]
+                switch section {
+                case .grade:
+                    clip.grade = source.grade
+                    if copy.wholeGrade {
+                        clip.hueSaturation = source.hueSaturation
+                        clip.levels = source.levels
+                    }
+                case .hueSaturation: clip.hueSaturation = source.hueSaturation
+                case .levels: clip.levels = source.levels
+                case .grain: clip.grain = source.grain
+                case .mask: clip.mask = source.mask
+                case .greenScreen: clip.greenScreen = source.greenScreen
+                case .dropShadow: clip.dropShadow = source.dropShadow
+                case .blend: clip.blend = source.blend
+                case .voiceIsolation: clip.voiceIsolation = source.voiceIsolation
+                case .equalizer: clip.eq = source.eq
+                case .transform: clip.transform = source.transform
+                case .videoFade, .audioFade:
+                    clip.fadeIn = min(source.fadeIn, clip.duration)
+                    clip.fadeOut = min(source.fadeOut, clip.duration)
+                    clip.fadeInCurve = source.fadeInCurve
+                    clip.fadeOutCurve = source.fadeOutCurve
+                case .solid: clip.color = source.color
+                case .text:
+                    clip.text.fontName = source.text.fontName
+                    clip.text.bold = source.text.bold
+                    clip.text.size = source.text.size
+                    clip.text.color = source.text.color
+                    clip.text.tracking = source.text.tracking
+                case .outline: clip.text.outline = source.text.outline
+                case .shadow: clip.text.shadow = source.text.shadow
+                case .titlePosition:
+                    clip.text.x = source.text.x
+                    clip.text.y = source.text.y
+                case .playback: break
+                }
+                p.clips[i] = clip
+            }
+        }
+    }
 
     /// Copied clips, shared by every open project so they can be pasted into another tab.
     struct Clipboard {
@@ -2739,46 +2935,17 @@ final class EditorModel: ObservableObject {
 
     // MARK: Copy and paste grade
 
-    /// A clip's grade: its Grade, Hue/Saturation and Levels together (what the colour wheel on a timeline clip means).
-    struct GradeCopy: Equatable {
-        var color: ColorGrade?
-        var hueSaturation: HueSaturation?
-        var levels: LevelsAdjust?
-        var isEmpty: Bool { color == nil && hueSaturation == nil && levels == nil }
-    }
-
-    /// A grade copied from a clip, to paste onto others. What the clip hadn't got is taken off where it's pasted,
-    /// so they match.
-    @Published private(set) var copiedGrade: GradeCopy?
-
-    /// Selected clips that take a colour grade (video and photos: not sound, titles or solids), on unlocked tracks.
-    private var gradableSelection: [Clip] {
-        let ids = project.unlocked(selection)
-        return project.clips.filter { ids.contains($0.id) && ($0.kind == .video || $0.kind == .image) }
-    }
+    private var gradableSelection: [Clip] { unlockedSelection.filter(ClipSection.grade.accepts) }
 
     var canCopyGrade: Bool { gradableSelection.count == 1 }
-    var canPasteGrade: Bool { copiedGrade != nil && !gradableSelection.isEmpty }
+    var canPasteGrade: Bool { hasSectionCopy(.grade) && !gradableSelection.isEmpty }
 
-    /// Copies the selected clip's grade: its Color (look, adjustments, wheels), Hue/Saturation and Levels.
     func copyGrade() {
         guard let clip = gradableSelection.first else { return }
-        copiedGrade = GradeCopy(color: clip.grade, hueSaturation: clip.hueSaturation, levels: clip.levels)
+        inspectorCopy = .section(SectionCopy(section: .grade, source: clip, wholeGrade: true))
     }
 
-    /// Gives every selected clip the copied grade, replacing theirs, as one undoable edit.
-    func pasteGrade() {
-        guard let copied = copiedGrade else { return }
-        let ids = Set(gradableSelection.map(\.id))
-        guard !ids.isEmpty else { return }
-        mutate { p in
-            for i in p.clips.indices where ids.contains(p.clips[i].id) {
-                p.clips[i].grade = copied.color
-                p.clips[i].hueSaturation = copied.hueSaturation
-                p.clips[i].levels = copied.levels
-            }
-        }
-    }
+    func pasteGrade() { pasteSection(.grade) }
 
     private var selectedForCopy: [Clip] {
         let ids = project.unlocked(project.linked(selection))

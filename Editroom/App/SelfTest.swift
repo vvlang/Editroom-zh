@@ -90,6 +90,118 @@ enum SelfTest {
         }
     }
 
+    /// Pasting a section works even when no controls for it are visible yet.
+    private static func checkInspectorPaste() -> Bool {
+        var p = Project()
+        p.videoTracks[1].locked = true
+        let v = p.videoTracks[0].id
+        var source = Clip(trackID: v, kind: .video, start: 0, duration: 2)
+        source.grain = FilmGrain(amount: 73, size: 22, roughness: 16, chroma: 42)
+        source.grade = ColorGrade()
+        source.grade?.exposure = 0.65
+        source.hueSaturation = HueSaturation()
+        var plain = Clip(trackID: v, kind: .image, start: 2, duration: 2)
+        plain.levels = LevelsAdjust()
+        var existing = Clip(trackID: v, kind: .video, start: 4, duration: 2)
+        existing.grain = FilmGrain(on: false)
+        let solid = Clip(trackID: v, kind: .solid, start: 6, duration: 2)
+        let title = Clip(trackID: v, kind: .text, start: 8, duration: 2)
+        let locked = Clip(trackID: p.videoTracks[1].id, kind: .video, start: 0, duration: 2)
+        let audio = Clip(trackID: p.audioTracks[0].id, kind: .audio, start: 0, duration: 2)
+        p.clips = [source, plain, existing, solid, title, locked, audio]
+        let m = EditorModel()
+        m.load(p, url: nil)
+        m.selection = [plain.id]
+        guard m.pasteableSection == nil else { return false }
+        m.copySection(.grain, from: source)
+        guard m.pasteableSection == .grain else { return false }
+        m.pasteSection(.grain)
+        guard m.project.clip(plain.id)?.grain == source.grain, m.project.clip(plain.id)?.grade == nil else { return false }
+        m.undo()
+        m.copySection(.grade, from: source)
+        m.selection = [title.id, locked.id, audio.id]
+        guard m.pasteableSection == nil else { return false }
+        m.selection = [plain.id, existing.id, solid.id, title.id, locked.id, audio.id]
+        guard m.pasteableSection == .grade, !m.hasSectionCopy(.grain) else { return false }
+        // Copy Grain after Grade. A stale Paste Grade command must do nothing.
+        m.copySection(.grain, from: source)
+        guard m.pasteableSection == .grain, !m.canPasteGrade else { return false }
+        m.pasteGrade()
+        guard m.project.clips == p.clips else { return false }
+        m.pasteSection(.grain)
+        guard [plain, existing, solid].allSatisfy({ m.project.clip($0.id)?.grain == source.grain }),
+              [title, locked, audio].allSatisfy({ m.project.clip($0.id) == $0 }) else { return false }
+        m.undo()
+        guard m.project.clips == p.clips else { return false }
+        m.selection = [plain.id, existing.id, solid.id]
+        m.copySection(.grade, from: source)
+        m.pasteGrade()
+        guard m.project.clip(plain.id)?.grade == source.grade, m.project.clip(existing.id)?.grade == source.grade,
+              m.project.clip(plain.id)?.hueSaturation == nil, m.project.clip(plain.id)?.levels == plain.levels,
+              m.project.clip(solid.id)?.grade == nil else { return false }
+        m.selection = [source.id]
+        m.copyGrade()
+        m.selection = [plain.id]
+        guard m.canPasteGrade, m.pasteableSection == .grade else { return false }
+        m.pasteSection(.grade)
+        guard m.project.clip(plain.id)?.levels == nil, m.project.clip(plain.id)?.hueSaturation == source.hueSaturation else { return false }
+        m.selection = [source.id]
+        m.copyProperties()
+        m.selection = [plain.id]
+        guard m.canPasteProperties, m.pasteableSection == nil, !m.canPasteGrade else { return false }
+        m.pasteProperties()
+        guard m.project.clip(plain.id)?.grain == source.grain, m.project.clip(plain.id)?.grade == source.grade else { return false }
+        m.undo()
+        var sound = audio
+        sound.eq = Equalizer(-1, 2, 4)
+        m.copySection(.equalizer, from: sound)
+        guard !m.canPasteProperties, m.pasteableSection == nil else { return false }
+        m.pasteProperties()
+        guard m.project.clip(plain.id)?.grain == nil else { return false }
+        m.selection = [plain.id, audio.id]
+        m.pasteSection(.equalizer)
+        return m.project.clip(audio.id)?.eq == sound.eq && m.project.clip(plain.id)?.eq == nil
+    }
+
+    @MainActor
+    private static func checkMultiReverse() -> Bool {
+        var p = Project()
+        let asset = MediaAsset(path: "/tmp/editroom-selftest/reverse.mov", name: "reverse.mov", kind: .video,
+                               duration: 10, width: 1920, height: 1080, fps: 30, hasAudio: true)
+        p.assets = [asset]
+        for (start, duration) in [(2.0, 3.0), (6.0, 1.0)] {
+            let link = UUID()
+            for track in [p.videoTracks[0], p.audioTracks[0]] {
+                p.clips.append(Clip(trackID: track.id, kind: track.kind == .video ? .video : .audio,
+                                    assetID: asset.id, start: start, duration: duration, sourceStart: 1, linkID: link))
+            }
+        }
+        let model = EditorModel()
+        model.load(p, url: nil)
+        model.selection = Set(p.clips.prefix(3).map(\.id))
+        model.reverseSelection()
+        let reversed = model.project.clips
+        let inPlace = reversed.allSatisfy(\.playsBackwards) && reversed.map(\.start) == [2, 2, 6, 6]
+            && reversed.map(\.sourceStart) == [6, 6, 8, 8]
+        model.reverseSelection()
+        let restored = model.project.clips == p.clips
+        model.reverseSelection(asGroup: true)
+        let group = model.project.clips.map(\.start) == [4, 4, 2, 2] && model.project.clips.allSatisfy(\.playsBackwards)
+        model.undo()
+        let undone = model.project.clips == p.clips
+        p.clips.append(Clip(trackID: p.videoTracks[0].id, kind: .solid, start: 5, duration: 1))
+        model.load(p, url: nil)
+        model.selection = Set(p.clips.prefix(4).map(\.id))
+        guard inPlace, restored, group, undone, !model.canReverseAsGroup else { return false }
+        p.clips[0].reversed = true
+        p.clips[1].reversed = true
+        p.audioTracks[0].locked = true
+        model.load(p, url: nil)
+        model.selection = [p.clips[0].id, p.clips[2].id]
+        model.reverseSelection()
+        return model.project.clips.map(\.isReversed) == [false, true, true, false, false]
+    }
+
     @MainActor
     static func enhanceCheck(_ file: URL, amount: Double = 100) async {
         let media = MediaStore()
@@ -252,9 +364,10 @@ enum SelfTest {
         FileHandle.standardError.write((s + "\n").data(using: .utf8)!)
     }
 
-    /// A one-second 640×360 test clip whose picture is `value(x)` across (the same down): 10-bit HEVC in HLG (the
+    /// A 640×360 test clip whose picture is `value(x)` across (the same down): 10-bit HEVC in HLG (the
     /// values are the HLG signal), or SDR in Rec.709.
-    private static func makeTestClip(_ url: URL, hlg: Bool, alphaCodec: AVVideoCodecType? = nil, value: (Int) -> Double) async -> Bool {
+    private static func makeTestClip(_ url: URL, hlg: Bool, alphaCodec: AVVideoCodecType? = nil,
+                                     presentationFrames: [Int] = Array(0..<30), value: (Int) -> Double) async -> Bool {
         try? FileManager.default.removeItem(at: url)
         let W = 640, H = 360
         guard let writer = try? AVAssetWriter(outputURL: url, fileType: .mov) else { return false }
@@ -283,7 +396,7 @@ enum SelfTest {
             return UInt16(min(0x7BFF, (UInt32(exp) << 10 | man >> 13) + ((man >> 12) & 1)))
         }
         let columns = (0..<W).map { half(Float(value($0))) }
-        for f in 0..<30 {
+        for f in presentationFrames {
             while !input.isReadyForMoreMediaData { try? await Task.sleep(nanoseconds: 2_000_000) }
             guard let pool = adaptor.pixelBufferPool else { return false }
             var pb: CVPixelBuffer?
@@ -308,6 +421,112 @@ enum SelfTest {
         input.markAsFinished()
         await writer.finishWriting()
         return writer.status == .completed
+    }
+
+    /// #68: saved 29.97 cuts could select the incoming clip a tick before its track
+    /// started. Check the exported picture, including a real one-frame gap and audio
+    /// that ends on the same edit as the last video clip.
+    private static func checkFractionalCuts(_ out: URL, media: MediaStore, audio: MediaAsset) async -> Bool {
+        let dark = out.appendingPathComponent("cut-dark.mov"), light = out.appendingPathComponent("cut-light.mov")
+        guard await makeTestClip(dark, hlg: false, value: { _ in 0.12 }),
+              await makeTestClip(light, hlg: false, value: { _ in 0.85 }),
+              let a = await media.importFile(dark), let b = await media.importFile(light) else { return false }
+        var p = Project()
+        p.width = 320; p.height = 180; p.fps = 29.97
+        p.assets = [a, b, audio]
+        let v = p.videoTracks[0].id
+        p.clips = [
+            Clip(trackID: v, kind: .video, assetID: a.id, start: 271 / p.fps, duration: 4 / p.fps),
+            Clip(trackID: v, kind: .video, assetID: b.id, start: 275 / p.fps, duration: 4 / p.fps, sourceStart: 0.2),
+            Clip(trackID: v, kind: .video, assetID: a.id, start: 280 / p.fps, duration: 1 / p.fps),
+            Clip(trackID: p.audioTracks[0].id, kind: .audio, assetID: audio.id, start: 271 / p.fps, duration: 10 / p.fps)
+        ]
+        let url = out.appendingPathComponent("fractional-cuts.mp4")
+        guard let data = try? JSONEncoder().encode(SavedDocument(project: p)),
+              let saved = try? JSONDecoder().decode(SavedDocument.self, from: data),
+              await export(saved.project, media, ExportSettings(), to: url) else { return false }
+        let asset = AVURLAsset(url: url)
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let reader = try? AVAssetReader(asset: asset) else { return false }
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
+        reader.add(output)
+        guard reader.startReading() else { return false }
+        var luma: [Int] = []
+        while let sample = output.copyNextSampleBuffer(), let image = sample.imageBuffer {
+            CVPixelBufferLockBaseAddress(image, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+            guard let plane = CVPixelBufferGetBaseAddressOfPlane(image, 0) else { return false }
+            let row = CVPixelBufferGetHeightOfPlane(image, 0) / 2, col = CVPixelBufferGetWidthOfPlane(image, 0) / 2
+            luma.append(Int(plane.load(fromByteOffset: row * CVPixelBufferGetBytesPerRowOfPlane(image, 0) + col, as: UInt8.self)))
+        }
+        return reader.status == .completed && luma.count == 281 && luma[274] > 32
+            && luma[275...278].allSatisfy { $0 > luma[274] + 40 }
+            && luma[279] < 32 && abs(luma[280] - luma[274]) < 8
+    }
+
+    /// A screen recording holds a picture across a long pause and a cache page boundary.
+    /// At a cut, forward and reverse playback select opposite sides of the boundary.
+    private static func checkScrubTiming(_ out: URL) async -> Bool {
+        let url = out.appendingPathComponent("scrub-timing.mov")
+        let frames = [0, 1, 5, 9, 28, 29, 116, 132, 133]
+        guard await makeTestClip(url, hlg: false, presentationFrames: frames, value: { _ in 0.5 }),
+              let first = await ScrubCache.build(url, duration: 4.5),
+              let second = await ScrubCache.build(url, duration: 4.5, page: 1) else { return false }
+        guard await checkHoverOrdering(url) else { return false }
+        let boundary = 28.0 / 30
+        return first.times.count == 7 && first.index(at: 0) == 0
+            && first.index(at: 0.9) == 3 && first.index(at: boundary) == 4
+            && first.index(at: boundary, backwards: true) == 3
+            && first.index(at: 3.99) == 6
+            && second.times.first.map { $0 <= 4 } == true
+            && second.index(at: 4.39) == 0 && second.index(at: 4.4) == 1
+            && second.index(at: 4.4, backwards: true) == 0
+    }
+
+    /// Deliver file reads out of order, including one failed decode and an exit
+    /// event from a tile that no longer owns the viewer.
+    private static func checkHoverOrdering(_ url: URL) async -> Bool {
+        final class Reader: FrameGrabber {
+            typealias Reply = @Sendable (CGImage?, CMTime, (any Error)?) -> Void
+            var replies: [Reply] = []
+            func generateCGImageAsynchronously(for requestedTime: CMTime, completionHandler handler: @escaping Reply) {
+                replies.append(handler)
+            }
+            func cancelAllCGImageGeneration() {}
+        }
+        let media = MediaStore(), preview = SourcePreviewState(), reader = Reader()
+        guard let asset = await media.importFile(url), let rt = media.runtimes[asset.id],
+              let image = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
+                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
+        else { return false }
+        media.scrubCache.forget(asset.id)
+        rt.viewerGenerator = reader
+        rt.secondViewerGenerator = reader
+        let a = UUID(), b = UUID()
+        var shown = [Double]()
+        func hover(_ owner: UUID, _ t: Double) {
+            preview.hover(asset, at: t, media: media, owner: owner) { _ in shown.append(t) }
+        }
+        hover(a, 0); hover(a, 2); hover(a, 1)
+        guard reader.replies.count == 3 else { return false }
+        reader.replies[2](image, .zero, nil)
+        reader.replies[1](image, .zero, nil)
+        reader.replies[0](image, .zero, nil)
+        for _ in 0..<20 where shown.isEmpty { try? await Task.sleep(nanoseconds: 2_000_000) }
+        guard shown == [1], preview.current?.time == 1 else { return false }
+        hover(b, 0.2); hover(b, 1.2); hover(b, 2.2)
+        preview.endHover(owner: a)
+        guard reader.replies.count == 5 else { return false }
+        reader.replies[3](nil, .invalid, nil)
+        for _ in 0..<20 where reader.replies.count < 6 { try? await Task.sleep(nanoseconds: 2_000_000) }
+        guard reader.replies.count == 6 else { return false }
+        reader.replies[5](image, .zero, nil)
+        for _ in 0..<20 where shown.count < 2 { try? await Task.sleep(nanoseconds: 2_000_000) }
+        preview.endHover(owner: b)
+        reader.replies[4](image, .zero, nil)
+        await Task.yield()
+        return shown == [1, 2.2] && preview.current == nil
     }
 
     static func loopProbe(_ file: URL) async {
@@ -2371,6 +2590,24 @@ enum SelfTest {
             log("MENTION FOLDER \(folderOK ? "OK" : "FAIL") names=\(namesOK) \(names.sorted()) find=\(findOK) plain=\(plainOK) told=\(toldOK) laidOut=\(laidOut) only=\(onlyOK) local=\(localOK) just=\(justOK) suffix=\(suffixOK)")
             ok = ok && folderOK
         }
+        let multiReverse = checkMultiReverse()
+        log("MULTI REVERSE \(multiReverse ? "OK" : "FAIL")")
+        ok = ok && multiReverse
+        // Unequal tab widths, including the original tab whose slot is the empty string.
+        do {
+            let frames = ["": CGRect(x: 0, y: 0, width: 60, height: 28),
+                          "b": CGRect(x: 62, y: 0, width: 160, height: 28),
+                          "c": CGRect(x: 224, y: 0, width: 80, height: 28)]
+            let short = TabStrip.TabDrag(source: "", dx: 80, frames: frames)
+            let one = TabStrip.TabDrag(source: "", dx: 84, frames: frames)
+            let right = TabStrip.TabDrag(source: "", dx: 500, frames: frames)
+            let left = TabStrip.TabDrag(source: "c", dx: -500, frames: frames)
+            let pass = short?.target == "" && one?.target == "b" && one?.offsets["c"] == nil
+                && right?.target == "c" && right?.offsets == ["": 244, "b": -62, "c": -62]
+                && left?.target == "" && left?.offsets == ["": 82, "b": 82, "c": -224]
+            log("TAB REORDER \(pass ? "OK" : "FAIL")")
+            ok = ok && pass
+        }
         // Pasting into another project (another tab): the media comes too, once, linked to the same file; media it
         // already has (the same file) is used, not added again; clips keep their tracks by place (V3 stays V3, made there if need be).
         do {
@@ -2651,6 +2888,9 @@ enum SelfTest {
             log("FILM PRINT \(good ? "OK" : "FAIL") worst=\(String(format: "%.4f", worst))")
             ok = ok && good
         }
+        let inspectorPaste = checkInspectorPaste()
+        log("INSPECTOR PASTE \(inspectorPaste ? "OK" : "FAIL")")
+        ok = ok && inspectorPaste
         // Copy and paste grade: the whole grade goes onto every selected video or photo (not sound, titles or solids), and
         // one undo puts them all back.
         do {
@@ -3909,6 +4149,12 @@ enum SelfTest {
             ok = ok && good
         }
         ok = captionStyle() && ok
+        let cutsOK = await checkFractionalCuts(outDir, media: media, audio: video)
+        log("FRACTIONAL CUTS \(cutsOK ? "OK" : "FAIL")")
+        ok = cutsOK && ok
+        let scrubOK = await checkScrubTiming(outDir)
+        log("SCRUB TIMING \(scrubOK ? "OK" : "FAIL")")
+        ok = scrubOK && ok
         ok = await alphaCheck(outDir) && ok
         log(ok ? "SELFTEST OK" : "SELFTEST FAIL")
     }

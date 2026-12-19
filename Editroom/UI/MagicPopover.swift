@@ -927,6 +927,7 @@ private struct AIChip: View {
                     AppLogo(kind: kind, size: 13)
                 } else {
                     Image(systemName: "apple.logo").font(.system(size: 10.5, weight: .semibold))
+                        .offset(y: -1)
                 }
                 Text(title).font(.system(size: 11, weight: .medium))
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).opacity(0.7)
@@ -977,9 +978,7 @@ private struct AIChip: View {
                 row.attributedTitle = Self.titled(kind.name, AppLogo.menuIcon(kind))
             } else {
                 row = ActionItem("本地") { ai.tab = .local }
-                let apple = NSImage(systemSymbolName: "apple.logo", accessibilityDescription: nil)?
-                    .withSymbolConfiguration(.init(pointSize: 13, weight: .semibold).applying(.init(paletteColors: [.labelColor])))
-                row.attributedTitle = Self.titled("本地", apple)
+                row.attributedTitle = Self.titled("本地", Self.localMenuIcon)
             }
             row.state = ai.tab == tab ? .on : .off
             menu.addItem(row)
@@ -989,6 +988,20 @@ private struct AIChip: View {
             menu.addItem(ActionItem("添加模型…", addModel))
         }
         anchor.popUp(menu)
+    }
+
+    /// Center the symbol at its natural size so the square text attachment can't stretch it.
+    private static var localMenuIcon: NSImage? {
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+            .applying(.init(paletteColors: [.labelColor]))
+        guard let apple = NSImage(systemSymbolName: "apple.logo", accessibilityDescription: nil)?
+            .withSymbolConfiguration(config) else { return nil }
+        return NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
+            // Lift the Apple mark one point for optical alignment with the menu label.
+            let origin = NSPoint(x: rect.midX - apple.size.width / 2, y: rect.midY - apple.size.height / 2 + 1)
+            apple.draw(at: origin, from: .zero, operation: .sourceOver, fraction: 1)
+            return true
+        }
     }
 
     /// A row's name with its logo in front, in the title itself: this menu doesn't draw items' own images.

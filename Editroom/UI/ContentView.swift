@@ -96,36 +96,113 @@ struct ContentView: View {
 struct WindowRoot: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var themes = ThemeStore.shared
-    @AppStorage("magicEnabled") private var magicEnabled = true
-    @State private var width: CGFloat = 1480
 
     var body: some View {
         let model = workspace.active
         ContentView(model: model)
             .id(ObjectIdentifier(model))
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-            // The title bar in the panel black, not macOS's lighter default.
-            .toolbarBackground(Theme.panel, for: .windowToolbar)
-            .toolbarBackground(.visible, for: .windowToolbar)
-            .toolbar {
-                // One item across the title bar from the traffic lights: the tabs, then Magic and Export.
-                ToolbarItem(placement: .navigation) {
-                    HStack(spacing: 0) {
-                        TabStrip(workspace: workspace)
-                            .padding(.trailing, 14)
-                        ExportProgressPill(queue: model.exports)
-                        if magicEnabled {
-                            MagicButton(model: model)
-                                .padding(.trailing, 8)
-                        }
-                        PillButton(title: "导出", prominent: true) { model.showExport = true }
-                            .help("导出 (\(ShortcutStore.shared.combos(.export).first?.display ?? "⌘E"))")
-                    }
-                    .frame(width: max(560, width - 104))
-                    .id(themes.look)
+            // Keep the viewer and sidebars from painting into the transparent title bar.
+            .clipped()
+            .background(Theme.panel, ignoresSafeAreaEdges: .top)
+            .background(EditorToolbar(workspace: workspace))
+    }
+}
+
+/// AppKit sizes the item directly during live resize. Feeding a measured window width back
+/// through SwiftUI can leave the item wider than the toolbar and send it into overflow.
+private struct EditorToolbar: NSViewRepresentable {
+    let workspace: Workspace
+
+    func makeNSView(context: Context) -> Installer { Installer(workspace: workspace) }
+    func updateNSView(_ view: Installer, context: Context) {}
+
+    final class Installer: NSView, NSToolbarDelegate {
+        private let workspace: Workspace
+        private let identifierForRow = NSToolbarItem.Identifier("editorRow")
+
+        init(workspace: Workspace) {
+            self.workspace = workspace
+            super.init(frame: .zero)
+        }
+        required init?(coder: NSCoder) { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window, window.toolbar?.delegate !== self else { return }
+            let toolbar = NSToolbar(identifier: "EditroomEditor")
+            toolbar.delegate = self
+            toolbar.displayMode = .iconOnly
+            window.titleVisibility = .hidden
+            window.toolbar = toolbar
+        }
+
+        func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [identifierForRow] }
+        func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [identifierForRow] }
+
+        func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+                     willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+            let item = NSToolbarItem(itemIdentifier: id)
+            let row = ToolbarHost(rootView: EditorToolbarRow(workspace: workspace))
+            row.sizingOptions = []
+            NSLayoutConstraint.activate([
+                row.widthAnchor.constraint(greaterThanOrEqualToConstant: 560),
+                row.widthAnchor.constraint(lessThanOrEqualToConstant: 32768),
+                row.heightAnchor.constraint(equalToConstant: 32)
+            ])
+            item.view = row
+            item.isNavigational = true
+            item.isBordered = false
+            return item
+        }
+    }
+}
+
+/// Let SwiftUI handle presses on the tabs even when the window is in the background.
+/// Otherwise AppKit can take the mouse down for a title-bar drag before the tab sees it.
+private final class ToolbarHost: NSHostingView<EditorToolbarRow> {
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+private struct EditorToolbarRow: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject private var themes = ThemeStore.shared
+    @AppStorage("magicEnabled") private var magicEnabled = true
+
+    var body: some View {
+        let model = workspace.active
+        HStack(spacing: 0) {
+            TabStrip(workspace: workspace)
+                .padding(.trailing, 14)
+            HStack(spacing: 0) {
+                ExportProgressPill(queue: model.exports)
+                if magicEnabled {
+                    MagicButton(model: model)
+                        .padding(.trailing, 8)
                 }
-                .withoutGlass()
+                PillButton(title: "导出", prominent: true) { model.showExport = true }
+                    .help("导出 (\(ShortcutStore.shared.combos(.export).first?.display ?? "⌘E"))")
             }
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .padding(.trailing, 8)
+        .frame(maxHeight: .infinity)
+        .background(ToolbarDragArea())
+        .id(themes.look)
+        .environment(\.colorScheme, Theme.scheme)
+    }
+}
+
+/// The toolbar item spans the window. Pass only the space between its controls to AppKit.
+private struct ToolbarDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> DragView { DragView() }
+    func updateNSView(_ view: DragView, context: Context) {}
+
+    final class DragView: NSView {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
     }
 }
 
@@ -256,19 +333,6 @@ enum KeyCommands {
         }
     }
 }
-
-extension ToolbarContent {
-    /// Opts a toolbar item out of the system's shared glass background where that exists.
-    @ToolbarContentBuilder
-    func withoutGlass() -> some ToolbarContent {
-        if #available(macOS 26.0, *) {
-            sharedBackgroundVisibility(.hidden)
-        } else {
-            self
-        }
-    }
-}
-
 
 /// Starts the magic edit. With Claude or ChatGPT on this Mac, it asks what to make first, the AI works
 /// it out in the background, and the swarm plays it onto the timeline. Without one, the swarm builds a

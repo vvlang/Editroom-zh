@@ -1510,7 +1510,7 @@ final class MagicShow: NSObject {
         let time = c.sourceStart + c.duration * 0.6
         // Swapped in only once the frame has arrived, so the viewer never goes black.
         model.media.viewerFrame(asset: a.id, time: time) { [weak self] img in
-            guard let self, !self.done else { return }
+            guard let self, !self.done, let img else { return }
             preview.show(a, at: time, image: img)
         }
     }
