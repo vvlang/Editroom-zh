@@ -314,7 +314,7 @@ struct LineIcon: Shape {
 
     static let names: Set<String> = ["cursorarrow", "scissors", "square.and.arrow.down", "eye", "eye.slash",
                                      "lock", "repeat", "arrow.left.and.right", "arrow.up.left.and.arrow.down.right",
-                                     "arrow.down.right.and.arrow.up.left", "trash"]
+                                     "arrow.down.right.and.arrow.up.left", "trash", "scopes"]
 
     func path(in rect: CGRect) -> Path {
         var p = Path()
@@ -354,6 +354,10 @@ struct LineIcon: Shape {
             p.move(to: pt(5.2, 7)); p.addLine(to: pt(5.2, 5))
             p.addArc(center: pt(8, 5), radius: 2.8, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: false)
             p.addLine(to: pt(10.8, 7))
+        case "scopes":
+            // A scope's bottom line, with its dots above.
+            line([(1.5, 13.5), (14.5, 13.5)])
+            for (x, y) in [(3, 9.2), (6.4, 5), (9.6, 8), (13, 3.6)] { p.addEllipse(in: CGRect(x: x - 0.45, y: y - 0.45, width: 0.9, height: 0.9)) }
         case "repeat":
             p.move(to: pt(2, 7)); p.addLine(to: pt(2, 6))
             p.addQuadCurve(to: pt(4.5, 3.5), control: pt(2, 3.5))

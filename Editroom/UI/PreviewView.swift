@@ -84,6 +84,8 @@ final class PreviewSurface: NSView {
         if model.sourcePreview.waitingForTimelineFrame, buffer != nil || empty || !model.isPlaying {
             model.sourcePreview.clear()
         }
+        // Not while a source clip covers the timeline's picture.
+        model.scopes.update(model.showScopes && !model.viewerOnly && model.sourcePreview.current == nil ? current : nil)
         model.tick()
     }
 }
@@ -124,23 +126,28 @@ struct PreviewView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            GeometryReader { geo in
-                let aspect = model.project.aspect
-                let fit = min(geo.size.width, geo.size.height * aspect)
-                // 100% is one frame pixel per screen pixel.
-                let scale = NSScreen.main?.backingScaleFactor ?? 2
-                let w = zoom.map { CGFloat(Double(model.project.width) * $0) / scale } ?? fit
-                let h = w / aspect
-                let viewer = picture(w: w, h: h)
-                if w <= geo.size.width + 0.5 && h <= geo.size.height + 0.5 {
-                    viewer.background(MagicAnchor(key: "viewer")).position(x: geo.size.width / 2, y: geo.size.height / 2)
-                } else {
-                    // Zoomed past the space: Magic's glow follows what's in view, not the whole picture.
-                    ScrollView([.horizontal, .vertical]) {
-                        viewer.frame(minWidth: geo.size.width, minHeight: geo.size.height)
+            HStack(spacing: 16) {
+                GeometryReader { geo in
+                    let aspect = model.project.aspect
+                    let fit = min(geo.size.width, geo.size.height * aspect)
+                    // 100% is one frame pixel per screen pixel.
+                    let scale = NSScreen.main?.backingScaleFactor ?? 2
+                    let w = zoom.map { CGFloat(Double(model.project.width) * $0) / scale } ?? fit
+                    let h = w / aspect
+                    let viewer = picture(w: w, h: h)
+                    if w <= geo.size.width + 0.5 && h <= geo.size.height + 0.5 {
+                        viewer.background(MagicAnchor(key: "viewer")).position(x: geo.size.width / 2, y: geo.size.height / 2)
+                    } else {
+                        // Zoomed past the space: Magic's glow follows what's in view, not the whole picture.
+                        ScrollView([.horizontal, .vertical]) {
+                            viewer.frame(minWidth: geo.size.width, minHeight: geo.size.height)
+                        }
+                        .scrollIndicators(.visible)
+                        .background(MagicAnchor(key: "viewer"))
                     }
-                    .scrollIndicators(.visible)
-                    .background(MagicAnchor(key: "viewer"))
+                }
+                if model.showScopes && !model.viewerOnly {
+                    VideoScopesPanel(scopes: model.scopes, hdr: model.project.hdr == true)
                 }
             }
             .padding(.horizontal, 16)
@@ -375,6 +382,8 @@ struct TransportBar: View {
     @ObservedObject private var themes = ThemeStore.shared
     let meters: MeterState
     @Binding var zoom: Double?
+    /// Narrower, the Video Scopes button would run into the playback buttons (it's in the View menu too).
+    @State private var roomy = true
 
     private static let zooms: [(String, Double?)] = [("适合", nil), ("25%", 0.25), ("50%", 0.5), ("100%", 1), ("200%", 2)]
 
@@ -390,6 +399,9 @@ struct TransportBar: View {
                 }
                 Spacer()
                 IconButton(symbol: "repeat", active: model.loop, size: 28, help: "循环播放 (L)") { model.loop.toggle() }
+                if roomy && !model.viewerOnly {
+                    IconButton(symbol: "scopes", active: model.showScopes, size: 28, help: "视频示波器") { model.showScopes.toggle() }
+                }
                 // Output level, left and right.
                 HStack(spacing: 2) {
                     LevelMeter(meters: meters, side: .left).frame(width: 4)
@@ -435,6 +447,7 @@ struct TransportBar: View {
         }
         .padding(.horizontal, 16)
         .frame(height: 76)
+        .onGeometryChange(for: Bool.self) { $0.size.width >= 620 } action: { roomy = $0 }
     }
 }
 

@@ -24,6 +24,8 @@ final class MCPServer: ObservableObject {
 
     @Published private(set) var running = false
     @Published private(set) var problem: String?
+    /// The project each agent is working in, by session: tools work on the tab in front, which the person can change.
+    fileprivate var places: [String: MCPPlace] = [:]
     @Published private(set) var clients: [String: Client] = [:]
     @Published var enabled = UserDefaults.standard.object(forKey: "agentsEnabled") as? Bool ?? true {
         didSet {
@@ -165,7 +167,7 @@ final class MCPServer: ObservableObject {
         switch req.method {
         case "POST": break
         case "DELETE":
-            if let s = req.headers["mcp-session-id"] { Task { @MainActor in MCPServer.shared.clients[s] = nil } }
+            if let s = req.headers["mcp-session-id"] { Task { @MainActor in MCPServer.shared.clients[s] = nil; MCPServer.shared.places[s] = nil } }
             return send(conn, "200 OK")
         default:
             return send(conn, "405 Method Not Allowed", headers: ["Allow": "POST, DELETE"])
@@ -319,6 +321,37 @@ struct HTTPRequest {
     }
 }
 
+/// Which project an agent is working in: a tab, and the project it held then.
+@MainActor
+struct MCPPlace {
+    /// Tools that choose the project to work in, by opening one or by looking at the one in front.
+    static let settles: Set<String> = ["get_project", "new_project", "open_project"]
+    static let opens: Set<String> = ["new_project", "open_project"]
+    /// Tools that do no harm whichever project is in front.
+    static let anywhere = settles.union(["list_looks"])
+
+    private(set) weak var model: EditorModel?
+    private let loaded: Int
+    let title: String
+    private let path: String?
+
+    init(_ model: EditorModel) {
+        self.model = model
+        loaded = model.projectsLoaded
+        title = model.title
+        path = model.openPath
+    }
+
+    func isFront(_ front: EditorModel) -> Bool { front === model && front.projectsLoaded == loaded }
+
+    func refusal(of tool: String, front: String) -> String {
+        let back = (model?.openPath ?? path).map { "open_project with \($0) goes back to “\(title)”" }
+            ?? "to go back to “\(title)”, which isn't saved, the person has to pick its tab"
+        return "“\(front)” is in front in Editroom now, not “\(title)”, the project you were working in, so \(tool) wasn't run and nothing changed. "
+            + "Ask the person before switching projects, since they may be using this one. Then: \(back), or get_project to work on “\(front)” instead."
+    }
+}
+
 /// JSON-RPC methods: the MCP handshake, listing tools and calling them.
 @MainActor
 enum MCPHandler {
@@ -382,8 +415,19 @@ enum MCPHandler {
                 draft = MCPDraft.find(token)
                 guard draft != nil else { return ok(MCPTools.failure("This Magic edit was stopped or has finished. Stop now.")) }
             }
-            guard let model = draft?.model ?? MCPServer.shared.model else {
+            guard var model = draft?.model ?? MCPServer.shared.model else {
                 return ok(MCPTools.failure("Editroom isn't ready yet."))
+            }
+            // The person has changed tabs since this agent's last call: its edits don't go to the wrong project.
+            let place = draft == nil ? client.flatMap { MCPServer.shared.places[$0.id] } : nil
+            let moved = place.map { !$0.isFront(model) } ?? false
+            if let place, moved {
+                if name == "export_status", let own = place.model {
+                    // How its own export is going, wherever the person is now.
+                    model = own
+                } else if !MCPPlace.anywhere.contains(name) {
+                    return ok(MCPTools.failure(place.refusal(of: name, front: model.title)))
+                }
             }
             // A Magic run's tool calls drive its thinking show.
             if let draft, let show = MagicThinking.current {
@@ -406,7 +450,15 @@ enum MCPHandler {
                 if let draft, edits.contains(name) { MagicThinking.current?.plan(draft.project) }
             }
             do {
-                let content = try await MCPTools.call(name, args, model: model, client: client, draft: draft)
+                var content = try await MCPTools.call(name, args, model: model, client: client, draft: draft)
+                if draft == nil, let client, !moved || MCPPlace.settles.contains(name) {
+                    // new_project and open_project have put another tab in front; anything else worked on `model`.
+                    let now = MCPPlace.opens.contains(name) ? MCPServer.shared.model ?? model : model
+                    if !now.needsRestore { MCPServer.shared.places[client.id] = MCPPlace(now) }
+                }
+                if let place, moved, name == "get_project" {
+                    content.append(["type": "text", "text": "Note: this isn't the project you were working in (“\(place.title)”). “\(model.title)” is in front now. Unless the person has said to work on this one, check with them before changing it."])
+                }
                 return ok(["content": content, "isError": false])
             } catch {
                 return ok(MCPTools.failure((error as? MCPToolError)?.message ?? error.localizedDescription))

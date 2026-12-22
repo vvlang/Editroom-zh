@@ -129,6 +129,8 @@ final class EditorModel: ObservableObject {
     @Published var thumbnails = UserDefaults.standard.object(forKey: "thumbnails") as? Bool ?? true {
         didSet { UserDefaults.standard.set(thumbnails, forKey: "thumbnails") }
     }
+    /// The video scopes beside the viewer's picture.
+    @Published var showScopes = false
     /// Where the viewer is skimmed to, if anywhere.
     private(set) var skimTime: Double?
     /// Audio scrubbing: hear short snippets while dragging the playhead or skimming. Off unless turned on.
@@ -183,6 +185,7 @@ final class EditorModel: ObservableObject {
     let clock = Clock()
     let media = MediaStore()
     let meters = MeterState()
+    let scopes = VideoScopes()
     let sourcePreview = SourcePreviewState()
     let engine = PlaybackEngine()
     let exports = ExportQueue()
@@ -896,15 +899,20 @@ final class EditorModel: ObservableObject {
 
     func open(url: URL) {
         do {
-            var doc = try JSONDecoder().decode(SavedDocument.self, from: Data(contentsOf: url))
-            doc.project.resolveMovedMedia(projectDir: url.deletingLastPathComponent())
-            load(doc.project, url: url, offerLocate: true)
-            noteRecent(url)
-            // Test launches (`--open`, `--selftest`) don't change what opens next time.
-            if !CommandLine.arguments.contains("--selftest"), !CommandLine.arguments.contains("--open") { lastSession = url.path }
+            try openFile(url)
         } catch {
             importError = "无法打开“\(url.lastPathComponent)”。"
         }
+    }
+
+    /// Opens a project file, or throws and leaves what's open alone. `offerLocate`: ask the person about missing media.
+    func openFile(_ url: URL, offerLocate: Bool = true) throws {
+        var doc = try JSONDecoder().decode(SavedDocument.self, from: Data(contentsOf: url))
+        doc.project.resolveMovedMedia(projectDir: url.deletingLastPathComponent())
+        load(doc.project, url: url, offerLocate: offerLocate)
+        noteRecent(url)
+        // Test launches (`--open`, `--selftest`) don't change what opens next time.
+        if !CommandLine.arguments.contains("--selftest"), !CommandLine.arguments.contains("--open") { lastSession = url.path }
     }
 
     var title: String {
@@ -938,6 +946,7 @@ final class EditorModel: ObservableObject {
         isBackground = true
         rebuildOnWake = true
         engine.unload()
+        scopes.update(nil)
         scrubber.shutDown()
     }
 
@@ -3359,29 +3368,56 @@ final class EditorModel: ObservableObject {
     func saveForTest(to url: URL) { write(to: url) }
 
     private func write(to url: URL) {
-        commitLive()
         do {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            // Copies dropped from Photos while it was unsaved go beside the project now.
-            adoptHeldMedia(projectDir: url.deletingLastPathComponent())
-            var saved = project
-            saved.stampRelativePaths(projectDir: url.deletingLastPathComponent())
-            try encoder.encode(SavedDocument(project: saved)).write(to: url, options: .atomic)
-            if fileURL == nil || recoveryFor != nil { try? FileManager.default.removeItem(at: recoveryURL) }
-            recoveryFor = nil
-            lastRecovered = nil
-            fileURL = url
-            isDirty = false
-            lastSession = url.path
+            try writeFile(url)
         } catch {
             importError = "无法存储到“\(url.lastPathComponent)”。"
         }
     }
 
+    /// Saves to a file an AI app named, as Save As would once the person picked it. Throws if it can't be written.
+    func save(as url: URL) throws {
+        try writeFile(url)
+        noteRecent(url)
+    }
+
+    private func writeFile(_ url: URL) throws {
+        commitLive()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        // Copies dropped from Photos while it was unsaved go beside the project now.
+        adoptHeldMedia(projectDir: url.deletingLastPathComponent())
+        var saved = project
+        saved.stampRelativePaths(projectDir: url.deletingLastPathComponent())
+        try encoder.encode(SavedDocument(project: saved)).write(to: url, options: .atomic)
+        if fileURL == nil || recoveryFor != nil { try? FileManager.default.removeItem(at: recoveryURL) }
+        recoveryFor = nil
+        lastRecovered = nil
+        fileURL = url
+        isDirty = false
+        lastSession = url.path
+    }
+
+    /// Counts the projects this tab has held, so one opened in place of another can be told from it.
+    private(set) var projectsLoaded = 0
+
+    /// How many projects loaded here still have their media being found and read (see `load`).
+    private var loadsUnderWay = 0
+
+    /// Waits until the project just opened has its media ready to edit, up to `seconds`. False if it's still going.
+    func finishedLoading(within seconds: Double) async -> Bool {
+        let start = Date()
+        while needsRestore || loadsUnderWay > 0 {
+            guard Date().timeIntervalSince(start) < seconds else { return false }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return true
+    }
+
     func load(_ p: Project, url: URL?, offerLocate: Bool = false) {
         // Something's open now: what was open last time isn't reopened over it.
         needsRestore = false
+        projectsLoaded += 1
         if isPlaying { pause() }
         commitLive()
         undoStack.removeAll()
@@ -3411,6 +3447,7 @@ final class EditorModel: ObservableObject {
         }
         fitRows()
         setNeedsRebuild()
+        loadsUnderWay += 1
         Task {
             let reconverted = await media.restore(p.assets)
             for i in self.project.assets.indices {
@@ -3419,6 +3456,7 @@ final class EditorModel: ObservableObject {
             self.objectWillChange.send()
             self.setNeedsRebuild()
             await self.syncFolders()
+            self.loadsUnderWay -= 1
             // Copies held for an unsaved project that's been left behind.
             if !CommandLine.arguments.contains("--selftest") { self.clearUnusedHeldMedia() }
             if offerLocate, !self.missingAssets.isEmpty { self.offerToLocateMissing() }

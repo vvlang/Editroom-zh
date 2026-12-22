@@ -362,9 +362,12 @@ final class ExportQueue: ObservableObject {
 final class ExportJob {
     struct Cancelled: Error {}
 
-    private let reader: AVAssetReader
+    /// The sound's reader (nil: none). The picture has its own, in `frames`, which can be replaced if it gets stuck.
+    private var reader: AVAssetReader?
+    private var frames: ExportFrames?
     private let writer: AVAssetWriter
-    private var pairs: [(AVAssetReaderOutput, AVAssetWriterInput)] = []
+    /// The picture (no output: it comes from `frames`) and the sound.
+    private var pairs: [(AVAssetReaderOutput?, AVAssetWriterInput)] = []
     private let endTime: CMTime
     private let url: URL
     /// An HDR project's export: frames are HLG in Rec.2020.
@@ -444,21 +447,13 @@ final class ExportJob {
         endTime = built.endTime
         try? FileManager.default.removeItem(at: url)
         let wav = settings.format == .wav
-        reader = try AVAssetReader(asset: built.composition)
         writer = try AVAssetWriter(outputURL: url, fileType: wav ? .wav : .mp4)
         writer.shouldOptimizeForNetworkUse = true
 
         if !wav {
             // An HDR project: 10-bit HEVC in HLG, Rec.2020 (H.264 can't carry HDR), as an iPhone records it.
             hdr = built.videoComposition.colorTransferFunction == AVVideoTransferFunction_ITU_R_2100_HLG
-            let output = AVAssetReaderVideoCompositionOutput(
-                videoTracks: built.composition.tracks(withMediaType: .video),
-                videoSettings: [kCVPixelBufferPixelFormatTypeKey as String:
-                                    hdr ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA])
-            output.videoComposition = built.videoComposition
-            output.alwaysCopiesSampleData = false
-            guard reader.canAdd(output) else { throw NSError(domain: "Editroom", code: 2, userInfo: [NSLocalizedDescriptionKey: "无法初始化视频渲染。"]) }
-            reader.add(output)
+            frames = try ExportFrames(built: built, hdr: hdr)
 
             var compression: [String: Any] = [
                 AVVideoAverageBitRateKey: settings.videoBitrate(size: size, fps: fps),
@@ -488,10 +483,12 @@ final class ExportJob {
             input.expectsMediaDataInRealTime = false
             guard writer.canAdd(input) else { throw NSError(domain: "Editroom", code: 3, userInfo: [NSLocalizedDescriptionKey: "编码器不支持此分辨率。"]) }
             writer.add(input)
-            pairs.append((output, input))
+            pairs.append((nil, input))
         }
 
         if built.hasAudio {
+            let reader = try AVAssetReader(asset: built.composition)
+            self.reader = reader
             // Boosted (> 0 dB track/clip gain) or limited sound is read as 32-bit floats so headroom divided out
             // of `AVAudioMix` (which clamps at 1.0) is restored cleanly without intermediate integer clipping.
             let boost = built.audioBoost
@@ -564,9 +561,13 @@ final class ExportJob {
 
     func run(progress: @escaping (Double) -> Void, completion: @escaping (Error?) -> Void) {
         guard writer.startWriting() else { return completion(writer.error ?? Cancelled()) }
-        guard reader.startReading() else {
+        do {
+            try frames?.start()
+            if let reader, !reader.startReading() { throw reader.error ?? Cancelled() }
+        } catch {
+            frames?.stop()
             writer.cancelWriting()
-            return completion(reader.error ?? Cancelled())
+            return completion(error)
         }
         writer.startSession(atSourceTime: .zero)
 
@@ -620,8 +621,8 @@ final class ExportJob {
             }
 
             let error: Error
-            if self.reader.status == .failed || self.writer.status == .failed {
-                error = self.reader.error ?? self.writer.error
+            if self.reader?.status == .failed || self.writer.status == .failed {
+                error = self.reader?.error ?? self.writer.error
                     ?? NSError(domain: "Editroom", code: 5, userInfo: [NSLocalizedDescriptionKey: "导出意外失败。"])
             } else if idle >= 90 {
                 error = NSError(domain: "Editroom", code: 6, userInfo: [
@@ -638,8 +639,9 @@ final class ExportJob {
             // With no read or append under way the reader and writer can be cancelled from here. If a track is
             // stuck in one, the export is reported as over and the reader is cancelled once that call returns.
             let held = busy.filter { $0.lock(before: Date().addingTimeInterval(2)) }
+            self.frames?.stop()
             if held.count == busy.count {
-                self.reader.cancelReading()
+                self.reader?.cancelReading()
                 self.writer.cancelWriting()
             }
             held.forEach { $0.unlock() }
@@ -670,7 +672,7 @@ final class ExportJob {
             input.requestMediaDataWhenReady(on: queue) { [weak self] in
                 while input.isReadyForMoreMediaData {
                     let keepGoing = autoreleasepool { () -> Bool in
-                        guard let self, !self.cancelled, !stopped() else {
+                        guard let self, !self.cancelled, !stopped(), self.frames?.error == nil else {
                             finishTrack()
                             return false
                         }
@@ -686,8 +688,11 @@ final class ExportJob {
                         if let equalized {
                             // Its outputs are all read here, under the one lock.
                             samples = busy[index].withLock { equalized.next() }
-                        } else {
+                        } else if let output {
                             read = busy[index].withLock { output.copyNextSampleBuffer() }
+                        } else {
+                            // Not under the lock: it can wait a long time, and nothing here is cancelled from outside.
+                            read = self.frames?.next(cancelled: { self.cancelled || stopped() }, restarted: touch)
                         }
                         if stopped() { finishTrack(); return false }
                         guard read != nil || samples != nil else {
@@ -745,18 +750,24 @@ final class ExportJob {
                 // can go if the watchdog had to leave it (the locks keep this apart from a watchdog still at work).
                 // Not the writer: cancelling it removes whatever is at its path, by now perhaps a newer export.
                 busy.forEach { $0.lock() }
-                reader.cancelReading()
+                reader?.cancelReading()
                 busy.forEach { $0.unlock() }
                 return
             }
+            frames?.stop()
             if cancelled {
-                reader.cancelReading()
+                reader?.cancelReading()
                 writer.cancelWriting()
                 try? FileManager.default.removeItem(at: url)
                 finish(Cancelled())
-            } else if reader.status == .failed {
+            } else if let error = frames?.error {
+                reader?.cancelReading()
                 writer.cancelWriting()
-                finish(reader.error ?? Cancelled())
+                try? FileManager.default.removeItem(at: url)
+                finish(error)
+            } else if reader?.status == .failed {
+                writer.cancelWriting()
+                finish(reader?.error ?? Cancelled())
             } else if writer.status == .failed {
                 finish(writer.error ?? Cancelled())
             } else {

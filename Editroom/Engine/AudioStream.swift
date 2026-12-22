@@ -20,6 +20,7 @@ final class AudioStream: @unchecked Sendable {
     private let queue = DispatchQueue(label: "editroom.audio-stream", qos: .userInteractive)
     private var timer: DispatchSourceTimer?
     private var timerRunning = false
+    private static let log = Logger(subsystem: "com.editroom.playback", category: "sound")
 
     /// Snapshot of playback state and stretch map for lock-free main-thread `timelineTime(atHost:)`.
     private struct SyncState {
@@ -81,7 +82,11 @@ final class AudioStream: @unchecked Sendable {
         var boost: Float = 1
         /// Headroom factor (> 1.0) divided out of `AVAudioMix` when clips on this lane have positive `clip.gainDB`.
         var clipBoost: Float = 1
-        var feed: Feed?
+        var feed: Feed? { didSet { retryAt = nil } }
+        /// When to try reading its sound again, after its reader failed.
+        var retryAt: Double?
+        /// Readers in a row that failed without giving any sound.
+        var failures = 0
         /// Where the last non-silent queued sound ends on `renderer`, in render and timeline time.
         var queuedEnd: (render: CMTime, media: CMTime)?
         /// How far ahead `feed` has been pumped (including skipped silent gap buffers).
@@ -444,6 +449,10 @@ final class AudioStream: @unchecked Sendable {
                 self.lanes.values.forEach { self.continueWithNewSound($0) }
             } else if let p = self.primed, let new, p.time + self.latency + Self.ahead >= new.end {
                 self.clearPrime()
+            } else if self.primed != nil {
+                // Readied while paused: what's queued stands, and what follows it keeps to the new loop. Its readers
+                // stop at the old loop's end (the sound would too, for good), or run on past the new one's.
+                self.lanes.values.forEach { self.continueWithNewSound($0, pumpNow: false) }
             }
         }
     }
@@ -734,9 +743,14 @@ final class AudioStream: @unchecked Sendable {
         var start = start
         var offset = offset
         if let loop, start >= loop.end - CMTime(seconds: 1 / lane.rate, preferredTimescale: 96000) {
-            // At the loop's end: on round to its start.
-            offset = offset + (loop.end - loop.start)
-            start = loop.start
+            // At the loop's end: on round to its start. From further on (a loop set behind what's playing), round by as
+            // many whole loops as it takes, at once: whole ones, so every track lands in step however far each has got.
+            let length = loop.end - loop.start
+            guard length > .zero else { return nil }
+            let rounds = max(1, ((start - loop.start).seconds / length.seconds + 1e-9).rounded(.down))
+            let back = CMTimeMultiply(length, multiplier: Int32(clamping: Int(rounds)))
+            offset = offset + back
+            start = CMTimeMaximum(loop.start, start - back)
         }
         let end = loop.map { min($0.end, duration) } ?? duration
         guard end > start, let reader = try? AVAssetReader(asset: composition) else { return nil }
@@ -766,6 +780,28 @@ final class AudioStream: @unchecked Sendable {
         return Feed(reader: reader, output: output, offset: offset, from: start, until: end, rate: lane.rate)
     }
 
+    /// A lane whose reader failed gets a new one shortly: soon enough at first that what's queued covers it, then
+    /// less and less often (a damaged file). Never at once, so a reader that always fails can't hold up the rest.
+    private func retryLater(_ lane: Lane) {
+        lane.retryAt = CACurrentMediaTime() + (lane.failures == 0 ? 0.05 : min(4, 0.25 * pow(2, Double(min(lane.failures, 5) - 1))))
+        lane.failures += 1
+    }
+
+    /// Testing: whether the sound's queue answers within `seconds`, and how far ahead of what's heard each track is
+    /// queued. `breakReaders` makes every track's reader give up first.
+    func check(within seconds: Double, breakReaders: Bool = false) -> [UUID: Double]? {
+        let answer = OSAllocatedUnfairLock(initialState: [UUID: Double]())
+        let done = DispatchSemaphore(value: 0)
+        queue.async {
+            let now = self.synchronizer.currentTime()
+            let ahead = self.lanes.compactMapValues { lane in lane.queuedEnd.map { ($0.render - now).seconds } }
+            if breakReaders { for lane in self.lanes.values { lane.feed?.reader.cancelReading() } }
+            answer.withLock { $0 = ahead }
+            done.signal()
+        }
+        return done.wait(timeout: .now() + seconds) == .success ? answer.withLock { $0 } : nil
+    }
+
     /// Keeps every lane topped up to `ahead` of what's being heard (or up to `customLimit` when priming).
     private func pump(until customLimit: CMTime? = nil) {
         guard playing || customLimit != nil else { return }
@@ -782,6 +818,10 @@ final class AudioStream: @unchecked Sendable {
                 lane.queuedEnd = nil
                 join(lane)
                 continue
+            }
+            if playing, let at = lane.retryAt, CACurrentMediaTime() >= at {
+                continueWithNewSound(lane, pumpNow: false)
+                if lane.feed == nil, !lane.tracks.isEmpty { retryLater(lane) }
             }
             while lane.renderer.isReadyForMoreMediaData {
                 if let h = lane.held {
@@ -808,8 +848,23 @@ final class AudioStream: @unchecked Sendable {
                     continue
                 }
                 guard let feed = lane.feed, let end = lane.readEnd, end.render < limit || lane.needsPrime else { break }
-                guard let read = feed.output.copyNextSampleBuffer().flatMap({ Self.cut($0, at: feed.until, rate: feed.rate) }) else {
-                    // This stretch is done: round the loop, or that's the end of this track's sound.
+                let next = feed.output.copyNextSampleBuffer()
+                if next == nil, feed.reader.status == .failed || feed.reader.status == .cancelled {
+                    // Its reader gave up partway, which isn't the end of its sound: another takes over.
+                    let error = feed.reader.error as NSError?
+                    Self.log.error("Sound stopped at \(end.media.seconds, privacy: .public)s (\(error?.domain ?? "no error", privacy: .public) \(error?.code ?? 0, privacy: .public)); trying again")
+                    lane.feed = nil
+                    retryLater(lane)
+                    break
+                }
+                guard let read = next.flatMap({ Self.cut($0, at: feed.until, rate: feed.rate) }) else {
+                    // This stretch is done: round the loop, or that's the end of this track's sound. It counts as read
+                    // to its end even if the track has nothing there, or a loop with none of its sound never gets
+                    // anywhere: round and round here for good, with every track silent.
+                    if loop != nil {
+                        lane.readEnd = (feed.until + feed.offset, feed.until)
+                        lane.needsPrime = false
+                    }
                     lane.feed = loop.flatMap { makeFeed(lane, from: $0.end, offset: feed.offset) }
                     continue
                 }
@@ -819,6 +874,7 @@ final class AudioStream: @unchecked Sendable {
                 let length = CMSampleBufferGetDuration(buffer)
                 guard media.isNumeric, length.isNumeric, let stamped = Self.retimed(buffer, by: feed.offset) else { continue }
                 lane.held = (stamped, media + feed.offset, media, length)
+                lane.failures = 0
             }
         }
     }

@@ -19,7 +19,8 @@ enum MCPTools {
     look_at_media shows you a clip or photo, and get_frame shows you the cut; search_media finds shots by what they \
     show or what's said. After looking at a clip, save what you saw with note_media; list_media gives those notes \
     back next time, so trust a clip's notes and look again only for an exact frame. Each edit is shown to the person with your own cursor and can be undone with history. \
-    auto_edit builds a whole cut on its own, and export delivers it to a file (vertical, square or portrait too, at a \
+    new_project, open_project and save_project (with a path) start, open and save projects, each in its own tab; the \
+    other tools always work on the tab in front, and are refused if the person has changed tabs since your last call. auto_edit builds a whole cut on its own, and export delivers it to a file (vertical, square or portrait too, at a \
     loudness target).
     """
 
@@ -73,14 +74,14 @@ enum MCPTools {
                  ["asset_id": str("A library item's id."), "notes": str("What's in it, with times, like \"0-3s girl in a high chair eating noodles; 3-8s close-up, laughing at the camera, best moment 5s; bright kitchen, handheld but steady.\"")],
                  required: ["asset_id", "notes"]),
             tool("get_frame", "Get frame", "A picture of the cut at a time (default: the playhead), 640 pixels on its longer side.", ["time": num("Seconds.")], readOnly: true),
-            tool("add_clip", "Add clip", "Drags a library item onto the timeline. A video with sound brings its audio, linked.",
+            tool("add_clip", "Add clip", "Drags a library item onto the timeline. A video with sound brings its audio, linked, on an audio track that's free there (a new one if none is). What's underneath on that track is overwritten; the result lists any clips that were.",
                  ["asset_id": str("A library item's id."), "start": num("Where on the timeline (default: the end of the track)."),
                   "track": str("V1, V2… for video and photos; A1, A2… for audio (default V1 or A1)."),
                   "source_start": num("Where in the file to start (default 0)."), "duration": num("How long (default: the rest of the file; 5 for a photo).")],
                  required: ["asset_id"]),
-            tool("add_title", "Add title", "Adds a text title, typed in.", ["text": str("The words."), "start": num("Default 0."), "duration": num("Default 3."), "track": str("A video track (default: one that's free there, above V1).")], required: ["text"]),
-            tool("move_clip", "Move clip", "Moves a clip (and anything linked to it) in time, and optionally to another track of the same kind.", ["clip_id": str("A clip's id."), "start": num("New start."), "track": str("Optional new track.")], required: ["clip_id", "start"]),
-            tool("trim_clip", "Trim clip", "Moves a clip's start and/or end edge on the timeline (and its linked clip's). The source moves with the start edge.", ["clip_id": str("A clip's id."), "start": num("New start edge."), "end": num("New end edge.")], required: ["clip_id"]),
+            tool("add_title", "Add title", "Adds a text title, typed in. What's underneath on that track is overwritten; the result lists any clips that were.", ["text": str("The words."), "start": num("Default 0."), "duration": num("Default 3."), "track": str("A video track (default: one that's free there, above V1).")], required: ["text"]),
+            tool("move_clip", "Move clip", "Moves a clip (and anything linked to it) in time, and optionally to another track of the same kind. What's underneath on that track is overwritten; the result lists any clips that were.", ["clip_id": str("A clip's id."), "start": num("New start."), "track": str("Optional new track.")], required: ["clip_id", "start"]),
+            tool("trim_clip", "Trim clip", "Moves a clip's start and/or end edge on the timeline (and its linked clip's). The source moves with the start edge. An edge pulled out over another clip overwrites it; the result lists any clips that were.", ["clip_id": str("A clip's id."), "start": num("New start edge."), "end": num("New end edge.")], required: ["clip_id"]),
             tool("set_speed", "Set speed", "Speeds a clip (and its linked sound) up or slows it down, keeping the same part of the file: 4 plays four times as fast and a quarter as long (a timelapse), 0.5 is slow motion. Clips after it on the track move to stay butted up.",
                  ["clip_id": str("A clip's id."), "speed": num("0.05...100; 1 is normal.")], required: ["clip_id", "speed"]),
             tool("set_speed_ramp", "Set speed ramp", "A speed ramp on a clip (and its linked sound): it plays at `around` speed, eases into `speed` for the part of the file from `from` to `to`, then eases back. For a slow-motion moment (speed 0.25, around 1), fast-normal-fast B-roll (speed 1, around 4), or ramping into a cut (`to` left out, `speed` 4: it eases up toward the clip's end). Times are seconds in the file, like source_start. The clip's length changes; clips after it on the track move to stay butted up. remove: true takes a clip's ramp away.",
@@ -141,7 +142,13 @@ enum MCPTools {
             tool("playback", "Playback", "Play, pause or move the playhead.", ["action": ["type": "string", "enum": ["play", "pause", "seek"]], "time": num("For seek.")], required: ["action"]),
             tool("history", "Undo or redo", "Undoes or redoes the last change (each tool call is one change).", ["action": ["type": "string", "enum": ["undo", "redo"]]], required: ["action"]),
             tool("auto_edit", "Auto edit", "Builds a whole cut from the library on its own: best moments, cut to the beat of a song if there is one, titled. Replaces what's on the timeline (one undo brings it back)."),
-            tool("save_project", "Save project", "Saves the project to its file. A project that's never been saved has to be saved by the person."),
+            tool("new_project", "New project", "Starts an empty project, in a tab of its own (or the tab in front, if that's empty). What was open stays open in its tab. Every tool then works on the new one. Give a path to save it there straight away.",
+                 ["path": str("Where to save it, like ~/Movies/My Film.room. The folder has to exist, and there can't be a file there already. Without one it's Untitled until it's saved.")]),
+            tool("open_project", "Open project", "Opens an Editroom project file (.room) in a tab, or brings its tab to the front if it's open already, and answers once it's ready to edit. What was open stays open in its tab. Every tool then works on this one. Says which of its media can't be found.",
+                 ["path": str("The project file's path.")], required: ["path"]),
+            tool("save_project", "Save project", "Saves the project to its file. With a path, saves it there and carries on in that file, as Save As does; a project that's never been saved needs one.",
+                 ["path": str("Where to save it, like ~/Movies/My Film.room (default: the file it's in). The folder has to exist."),
+                  "overwrite": ["type": "boolean", "description": "Replace another project already at that path. Only if the person asked for it (default false)."]]),
         ] + moreDefinitions
     }
 
@@ -162,10 +169,12 @@ enum MCPTools {
             return text(String(data: d, encoding: .utf8) ?? "{}")
         }
         let p = now()
+        func overwrote(_ edits: [MagicEdit]) -> [[String: Any]] { Self.overwrote(edits, in: p) }
 
         switch name {
         case "get_project":
-            return json(projectJSON(p, title: model.title, playhead: draft?.playhead ?? model.playhead))
+            return json(projectJSON(p, title: model.title, playhead: draft?.playhead ?? model.playhead)
+                .merging(["path": model.openPath ?? NSNull()]) { $1 })
 
         case "list_media":
             // Labels most of the library shares ("structure", "people" in a vlog) don't tell clips apart: left out.
@@ -295,7 +304,17 @@ enum MCPTools {
             guard asset.kind == .image || source < asset.duration - 0.05 else { throw MCPToolError("source_start is past the end of \(asset.name) (\(round3(asset.duration))s).") }
             let rest = asset.kind == .image ? 5 : asset.duration - source
             let length = max(1 / p.fps, min((args["duration"] as? Double) ?? rest, asset.kind == .image ? 3600 : rest))
-            let audioTrack = audioOnly ? track : (p.freeTrack(.audio, start: start, duration: length) ?? p.audioTracks.first?.id ?? TrackToken.newAudio)
+            var edits: [MagicEdit] = []
+            let audioTrack: UUID
+            if audioOnly {
+                audioTrack = track
+            } else if let free = p.freeTrack(.audio, start: p.snapFrame(start), duration: p.snapFrame(length)) {
+                audioTrack = free
+            } else {
+                // Every audio track is busy there: its sound gets a new one, as in the app, and covers nothing.
+                audioTrack = UUID()
+                if asset.hasAudio { edits.append(addTrackEdit(.audio, id: audioTrack)) }
+            }
             var clips = model.makeClips(.asset(asset.id), at: p.snapFrame(start), videoTrack: audioOnly ? (p.videoTracks.first?.id ?? track) : track,
                                         audioTrack: audioTrack)
             for i in clips.indices {
@@ -303,8 +322,11 @@ enum MCPTools {
                 clips[i].duration = p.snapFrame(length)
             }
             guard !clips.isEmpty else { throw MCPToolError("Couldn't make a clip from \(asset.name).") }
-            try await perform([.place(clips, asset: asset.id)], model, who, draft)
-            return json(["added": clips.map { ["id": $0.id.uuidString, "track": trackName($0.trackID, now()), "start": round3($0.start), "end": round3($0.end)] }])
+            edits.append(.place(clips, asset: asset.id))
+            try await perform(edits, model, who, draft)
+            var out: [String: Any] = ["added": clips.map { ["id": $0.id.uuidString, "track": trackName($0.trackID, now()), "start": round3($0.start), "end": round3($0.end)] }]
+            if asset.kind == .video, !asset.hasAudio { out["note"] = "\(asset.name) has no sound, so no audio clip was added." }
+            return json(out) + overwrote(edits)
 
         case "add_title":
             let words = (args["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -333,7 +355,7 @@ enum MCPTools {
             clip.text.string = ""
             edits += [.place([clip], asset: nil), .type(clip.id, words)]
             try await perform(edits, model, who, draft)
-            return json(["added": ["id": clip.id.uuidString, "track": trackName(track, now()), "start": round3(clip.start), "end": round3(clip.end)]])
+            return json(["added": ["id": clip.id.uuidString, "track": trackName(track, now()), "start": round3(clip.start), "end": round3(clip.end)]]) + overwrote(edits)
 
         case "move_clip":
             let c = try clipArg(args, p)
@@ -343,8 +365,9 @@ enum MCPTools {
                 tracks[c.id] = try trackArg(name, p, kind: c.kind.trackKind)
             }
             let ids = Array(p.unlocked(p.linked([c.id])))
-            try await perform([.move(ids, from: c.start, to: p.snapFrame(start), tracks: tracks)], model, who, draft)
-            return json(clipsJSON(ids, now()))
+            let edits = [MagicEdit.move(ids, from: c.start, to: p.snapFrame(start), tracks: tracks)]
+            try await perform(edits, model, who, draft)
+            return json(clipsJSON(ids, now())) + overwrote(edits)
 
         case "trim_clip":
             let c = try clipArg(args, p)
@@ -366,7 +389,7 @@ enum MCPTools {
             if newEnd != c.end { edits.append(.trimTail(ids, from: c.end, to: newEnd)) }
             guard !edits.isEmpty else { return json(clipsJSON(ids, p)) }
             try await perform(edits, model, who, draft)
-            return json(clipsJSON(ids, now()))
+            return json(clipsJSON(ids, now())) + overwrote(edits)
 
         case "set_speed":
             let c = try clipArg(args, p)
@@ -645,9 +668,50 @@ enum MCPTools {
 
         case "save_project":
             try notInMagic()
-            guard model.fileURL != nil else { throw MCPToolError("This project has never been saved; ask the person to save it (File > Save).") }
-            model.save()
-            return text("Saved.")
+            guard !model.needsRestore else { throw MCPToolError("Editroom is still opening this project. Try again in a moment.") }
+            guard args["path"] != nil || model.fileURL != nil else {
+                throw MCPToolError("This project has never been saved. Give a path to save it to, or ask the person to save it (File > Save).")
+            }
+            let url = try args["path"].map { try saveTarget($0, for: model, overwrite: args["overwrite"] as? Bool ?? false) } ?? model.fileURL!
+            try save(model, to: url)
+            return json(["saved": true, "name": model.title, "path": model.openPath ?? url.path])
+
+        case "new_project":
+            try notInMagic()
+            // Checked before anything opens, so a wrong path leaves no empty tab behind.
+            let url = try args["path"].map { try saveTarget($0, for: nil, overwrite: false) }
+            try await Workspace.shared.readyToSwitch()
+            let tab = try Workspace.shared.emptyTab()
+            if let url { try save(tab, to: url) }
+            return json(openedJSON(tab))
+
+        case "open_project":
+            try notInMagic()
+            let url = try pathArg(args["path"])
+            var folder: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &folder), !folder.boolValue else { throw MCPToolError("There's no file at \(url.path).") }
+            guard EditorModel.isProjectFile(url) else { throw MCPToolError("\(url.lastPathComponent) isn't an Editroom project (.room). To add media, use import_media.") }
+            try await Workspace.shared.readyToSwitch()
+            let tab: EditorModel
+            let already = Workspace.shared.tab(holding: url)
+            if let already {
+                Workspace.shared.select(already)
+                guard Workspace.shared.active === already else { throw MCPToolError("Couldn't bring \(url.lastPathComponent)'s tab to the front.") }
+                tab = already
+            } else {
+                // Read once first: one that can't be opened leaves no empty tab behind.
+                guard let data = try? Data(contentsOf: url), (try? JSONDecoder().decode(SavedDocument.self, from: data)) != nil else {
+                    throw MCPToolError("Couldn't open \(url.lastPathComponent): it can't be read, or it isn't an Editroom project.")
+                }
+                tab = try Workspace.shared.emptyTab()
+                // Missing media is reported in the answer rather than in a dialog the agent can't see.
+                do { try tab.openFile(url, offerLocate: false) } catch { throw MCPToolError("Couldn't open \(url.lastPathComponent).") }
+            }
+            let ready = await tab.finishedLoading(within: 60)
+            var out = openedJSON(tab)
+            if already != nil { out["was_open"] = true }
+            if !ready { out["note"] = "Its media is still loading. Wait a little before editing." }
+            return json(out)
 
         default:
             if let out = try await callMore(name, args, model: model, who: who, draft: draft) { return out }
@@ -655,7 +719,90 @@ enum MCPTools {
         }
     }
 
+    // MARK: Projects
+
+    /// A file's path as an agent gives it: whole, or from the home folder with ~.
+    private static func pathArg(_ value: Any?) throws -> URL {
+        guard let raw = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { throw MCPToolError("path is needed.") }
+        let path = (raw as NSString).expandingTildeInPath
+        guard path.hasPrefix("/") else { throw MCPToolError("Give the whole path, starting with / or ~.") }
+        return URL(fileURLWithPath: path).standardizedFileURL
+    }
+
+    /// Where to save a project: always a .room file, in a folder that exists, and never over another file unless
+    /// that's asked for. `model` is the project being saved (nil: a new one).
+    private static func saveTarget(_ value: Any, for model: EditorModel?, overwrite: Bool) throws -> URL {
+        var url = try pathArg(value)
+        let fm = FileManager.default
+        var folder: ObjCBool = false
+        if fm.fileExists(atPath: url.path, isDirectory: &folder), folder.boolValue { throw MCPToolError("\(url.path) is a folder. Add a file name, like \(url.path)/My Film.room.") }
+        if let model, let own = model.fileURL, Workspace.sameFile(own, url) { return own }
+        if url.pathExtension.lowercased() != "room" { url = url.appendingPathExtension("room") }
+        let parent = url.deletingLastPathComponent()
+        guard fm.fileExists(atPath: parent.path, isDirectory: &folder), folder.boolValue else { throw MCPToolError("There's no folder at \(parent.path).") }
+        if let model, let own = model.fileURL, Workspace.sameFile(own, url) { return own }
+        if Workspace.shared.tabs.contains(where: { $0 !== model && $0.openPath.map { Workspace.sameFile(URL(fileURLWithPath: $0), url) } == true }) {
+            throw MCPToolError("\(url.lastPathComponent) is open in another tab. Save under another name.")
+        }
+        if fm.fileExists(atPath: url.path, isDirectory: &folder) {
+            guard !folder.boolValue else { throw MCPToolError("\(url.path) is a folder.") }
+            guard overwrite else {
+                throw MCPToolError(model == nil ? "There's already a file at \(url.path). Choose another name, or use open_project to open it."
+                    : "There's already a file at \(url.path). Choose another name, or set overwrite if the person wants it replaced.")
+            }
+        }
+        return url
+    }
+
+    private static func save(_ model: EditorModel, to url: URL) throws {
+        do { try model.save(as: url) } catch { throw MCPToolError("Couldn't save to \(url.path): \(error.localizedDescription)") }
+    }
+
+    /// The project now in front, in short.
+    private static func openedJSON(_ model: EditorModel) -> [String: Any] {
+        let p = model.project
+        var d: [String: Any] = ["name": model.title, "path": model.openPath ?? NSNull(), "clips": p.clips.count, "media": p.assets.count,
+                                "sequence": ["width": p.width, "height": p.height, "fps": p.fps, "duration": round3(p.duration)]]
+        let missing = model.missingAssets
+        if !missing.isEmpty { d["missing_media"] = missing.map { ["name": $0.name, "path": $0.path] } }
+        return d
+    }
+
     // MARK: Performing
+
+    /// What placing, moving or trimming clips did to the clips underneath, as an extra note after the tool's result
+    /// (none if nothing was): the agent can't see a neighbour lose its start, or a linked sound go.
+    private static func overwrote(_ edits: [MagicEdit], in p: Project) -> [[String: Any]] {
+        var kept = Set<UUID>()
+        for e in edits {
+            switch e {
+            case .place(let clips, _): kept.formUnion(clips.map(\.id))
+            case .move(let ids, _, _, _), .trimHead(let ids, _, _), .trimTail(let ids, _, _): kept.formUnion(ids)
+            default: break
+            }
+        }
+        var q = p
+        for e in edits { e.apply(&q, 1) }
+        let known = Set(p.clips.map(\.id))
+        let eps = 1e-6
+        let hit = p.clips.filter { !kept.contains($0.id) }.compactMap { c -> [String: Any]? in
+            // What's left of it: itself, and the pieces cut off it, which have new ids.
+            let left = q.clips.filter { n in
+                n.id == c.id || (!known.contains(n.id) && !kept.contains(n.id) && n.trackID == c.trackID && n.kind == c.kind
+                    && n.assetID == c.assetID && n.start >= c.start - eps && n.end <= c.end + eps)
+            }.sorted { $0.start < $1.start }
+            if left.count == 1, abs(left[0].start - c.start) < eps, abs(left[0].end - c.end) < eps { return nil }
+            var d: [String: Any] = ["id": c.id.uuidString, "name": p.name(of: c), "kind": c.kind.rawValue, "track": trackName(c.trackID, p),
+                                    "change": left.isEmpty ? "removed" : left.count == 1 ? "trimmed" : "split",
+                                    "was": ["start": round3(c.start), "end": round3(c.end)]]
+            if !left.isEmpty { d["now"] = left.map { ["start": round3($0.start), "end": round3($0.end)] } }
+            return d
+        }
+        guard !hit.isEmpty else { return [] }
+        let out: [String: Any] = ["overwrote": hit, "note": "These clips were underneath and were overwritten. If that wasn't intended, undo with history; moving the clip away again doesn't bring them back."]
+        let data = (try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys])) ?? Data()
+        return [["type": "text", "text": String(data: data, encoding: .utf8) ?? "{}"]]
+    }
 
     /// Plays edits with the agent's cursor and waits until they're done; during a Magic edit, just
     /// makes them in the draft.
@@ -1099,14 +1246,14 @@ extension MCPTools {
                  required: ["clip_id"]),
             tool("reverse_clip", "Reverse", "Plays a clip (and its linked sound) backwards; again plays it forwards.", ["clip_id": str("A clip's id.")], required: ["clip_id"]),
             tool("detach_audio", "Detach audio", "Unlinks a video from its sound, so each can be moved, trimmed or deleted on its own.", ["clip_id": str("The video's or its sound's id.")], required: ["clip_id"]),
-            tool("duplicate_clip", "Duplicate clip", "Copies a clip (and anything linked to it) to another time.",
+            tool("duplicate_clip", "Duplicate clip", "Copies a clip (and anything linked to it) to another time. What's underneath on that track is overwritten; the result lists any clips that were.",
                  ["clip_id": str("A clip's id."), "start": num("Where the copy starts (default: straight after the clip).")], required: ["clip_id"]),
             tool("set_track", "Set track", "A track's label, switches and level.",
                  ["track": str("V1, V2… or A1, A2…"), "label": str("The track's label, shown in its header next to V1/A1 (empty clears it)."),
                   "hidden": ["type": "boolean", "description": "Video tracks."], "muted": ["type": "boolean", "description": "Audio tracks."],
                   "solo": ["type": "boolean", "description": "Audio tracks."], "locked": ["type": "boolean"], "gain_db": num("Audio tracks, -60...12.")],
                  required: ["track"]),
-            tool("add_solid", "Add solid", "Adds a solid color (a background, a flash, a color card).",
+            tool("add_solid", "Add solid", "Adds a solid color (a background, a flash, a color card). What's underneath on that track is overwritten; the result lists any clips that were.",
                  ["color": str("Hex, like #000000 (default black)."), "start": num("Default 0."), "duration": num("Default 3."), "track": str("A video track (default: one that's free there).")]),
             tool("set_solid_color", "Solid color", "Changes a solid's color.", ["clip_id": str("A solid's id."), "color": str("Hex, like #1A1A1A.")], required: ["clip_id", "color"]),
         ]
@@ -1689,8 +1836,9 @@ extension MCPTools {
                 n.start = at + (original.start - t0)
                 return n
             }
-            try await perform([.place(copies, asset: c.assetID)], model, who, draft)
-            return json(clipsJSON(copies.map(\.id), now()))
+            let edits = [MagicEdit.place(copies, asset: c.assetID)]
+            try await perform(edits, model, who, draft)
+            return json(clipsJSON(copies.map(\.id), now())) + overwrote(edits, in: p)
 
         case "set_track":
             guard let tn = args["track"] as? String else { throw MCPToolError("track is needed (V1, A1…).") }
@@ -1738,7 +1886,7 @@ extension MCPTools {
             solid.color = color
             edits.append(.place([solid], asset: nil))
             try await perform(edits, model, who, draft)
-            return json(clipsJSON([solid.id], now()))
+            return json(clipsJSON([solid.id], now())) + overwrote(edits, in: p)
 
         case "set_solid_color":
             let c = try clipArg(args, p)

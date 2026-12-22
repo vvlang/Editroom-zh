@@ -353,6 +353,7 @@ struct EditroomApp: App {
                 Toggle("粘性边缘", isOn: bind(\.sticky)).keyboardShortcut(keys.menu(.sticky))
                 Toggle("浏览", isOn: bind(\.skimming)).keyboardShortcut(keys.menu(.skimming))
                 Toggle("音频刮擦", isOn: bind(\.audioScrub)).keyboardShortcut(keys.menu(.audioScrubbing))
+                Toggle("视频示波器", isOn: bind(\.showScopes))
             }
             CommandGroup(before: .windowArrangement) {
                 Button("显示上一个标签页") { workspace.selectPrevious() }.keyboardShortcut(keys.menu(.previousTab))

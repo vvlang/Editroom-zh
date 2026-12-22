@@ -149,6 +149,8 @@ final class TimelineInstruction: NSObject, AVVideoCompositionInstructionProtocol
     let passthroughTrackID = kCMPersistentTrackID_Invalid
     /// Bottom-most first.
     let layers: [RenderLayer]
+    /// Set for an export: told when a frame starts and finishes being drawn, so a slow one isn't taken for a stall.
+    var drawing: DrawingActivity?
 
     /// The sequence is laid out at this size, and the output is the window at `offset` within it
     /// (the same as the output, unless exporting to a different shape).
@@ -240,10 +242,13 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
     }
 
     func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
+        let drawing = (request.videoCompositionInstruction as? TimelineInstruction)?.drawing
+        drawing?.begin()
         lock.lock()
         let gen = generation
         lock.unlock()
         queue.async { [weak self] in
+            defer { drawing?.end() }
             guard let self else { return }
             self.lock.lock()
             let stale = gen != self.generation

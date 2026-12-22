@@ -101,6 +101,41 @@ final class Workspace: ObservableObject {
         active.open(url: url)
     }
 
+    // MARK: For AI apps
+
+    /// Why the tab in front can't be changed right now, if it can't: work playing in it, or a dialog waiting for the person.
+    private var busy: String? {
+        if locked { return "Editroom is in the middle of an edit. Try again once it's done." }
+        if NSApp.modalWindow != nil || active.showExport { return "A dialog is open in Editroom. Ask the person to close it, then try again." }
+        return nil
+    }
+
+    /// Waits for what was open last time to be reopened, then checks that another project can come to the front.
+    func readyToSwitch() async throws {
+        for _ in 0..<150 where active.needsRestore { try? await Task.sleep(nanoseconds: 20_000_000) }
+        if active.needsRestore { throw MCPToolError("Editroom is still starting. Try again in a moment.") }
+        if let busy { throw MCPToolError(busy) }
+    }
+
+    /// An empty tab in front: the one there if nothing's in it, else a new one. What was in front stays open in its tab.
+    func emptyTab() throws -> EditorModel {
+        if !active.isBlank || active.importCount > 0 { newTab() }
+        guard active.isBlank else { throw MCPToolError(busy ?? "Couldn't open a new tab.") }
+        return active
+    }
+
+    /// The tab a project file is open in, however its path is written.
+    func tab(holding url: URL) -> EditorModel? {
+        tabs.first { tab in tab.openPath.map { Self.sameFile(URL(fileURLWithPath: $0), url) } == true }
+    }
+
+    static func sameFile(_ a: URL, _ b: URL) -> Bool {
+        if a.standardizedFileURL.path == b.standardizedFileURL.path { return true }
+        func id(_ u: URL) -> NSObjectProtocol? { try? u.resolvingSymlinksInPath().resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier }
+        guard let x = id(a), let y = id(b) else { return false }
+        return x.isEqual(y)
+    }
+
     /// Files opened from Finder or dropped on the Dock icon. Projects open in tabs; media goes into the tab in
     /// front, or, for files that opened Editroom, into a new tab unless the one in front is empty.
     func openFromOutside(_ urls: [URL], atLaunch: Bool) {
