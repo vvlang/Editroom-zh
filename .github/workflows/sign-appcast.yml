@@ -1,0 +1,155 @@
+name: Sign Release Appcast
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "GitHub Release 标签（例如 v1.5-zh）"
+        required: true
+        type: string
+      version:
+        description: "版本号（例如 1.5；留空则自动从项目读取）"
+        required: false
+        type: string
+      build:
+        description: "构建号（例如 45；留空则自动从项目读取）"
+        required: false
+        type: string
+      minimum:
+        description: "最低 macOS 版本（默认 14.0）"
+        required: false
+        default: "14.0"
+        type: string
+      dmg_name:
+        description: "DMG 文件名（留空则使用 Editroom-<版本号>-zh.dmg）"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  sign-appcast:
+    name: Sign DMG and Publish appcast-zh.xml
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version metadata
+        id: meta
+        run: |
+          VERSION="${{ inputs.version }}"
+          BUILD="${{ inputs.build }}"
+          if [ -z "$VERSION" ]; then
+            VERSION=$(awk -F' = ' '/MARKETING_VERSION = /{gsub(/;/,"",$2); print $2; exit}' Editroom.xcodeproj/project.pbxproj)
+          fi
+          if [ -z "$BUILD" ]; then
+            BUILD=$(awk -F' = ' '/CURRENT_PROJECT_VERSION = /{gsub(/;/,"",$2); print $2; exit}' Editroom.xcodeproj/project.pbxproj)
+          fi
+          MINIMUM="${{ inputs.minimum }}"
+          TAG="${{ inputs.tag }}"
+          DMG_NAME="${{ inputs.dmg_name }}"
+          if [ -z "$DMG_NAME" ]; then
+            DMG_NAME="Editroom-${VERSION}-zh.dmg"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
+          echo "minimum=${MINIMUM:-14.0}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "dmg_name=${DMG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Signing ${TAG} / ${DMG_NAME} (${VERSION} build ${BUILD})"
+
+      - name: Download DMG from GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          gh release download "${{ steps.meta.outputs.tag }}" \
+            --pattern "${{ steps.meta.outputs.dmg_name }}" \
+            --dir dist \
+            --clobber
+          ls -lh "dist/${{ steps.meta.outputs.dmg_name }}"
+
+      - name: Sign DMG with Sparkle Ed25519 key and generate appcast-zh.xml
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD: ${{ steps.meta.outputs.build }}
+          MINIMUM: ${{ steps.meta.outputs.minimum }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          DMG_NAME: ${{ steps.meta.outputs.dmg_name }}
+        run: |
+          if [ -z "${SPARKLE_PRIVATE_KEY}" ]; then
+            echo "::error::SPARKLE_PRIVATE_KEY secret is not configured"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import base64, email.utils, os, plistlib, subprocess, tempfile, time
+
+          dmg_path = os.path.join("dist", os.environ["DMG_NAME"])
+          length = os.path.getsize(dmg_path)
+          seed = base64.b64decode(os.environ["SPARKLE_PRIVATE_KEY"].strip())
+          assert len(seed) == 32, f"Expected 32-byte Ed25519 seed, got {len(seed)}"
+
+          with open("Info.plist", "rb") as f:
+              plist = plistlib.load(f)
+          expected_pub = base64.b64decode(plist["SUPublicEDKey"].strip())
+          assert len(expected_pub) == 32, f"Expected 32-byte Ed25519 public key, got {len(expected_pub)}"
+
+          pkcs8_der = bytes.fromhex("302e020100300506032b657004220420") + seed
+          spki_der = bytes.fromhex("302a300506032b6570032100") + expected_pub
+
+          with tempfile.TemporaryDirectory() as d:
+              priv_path = os.path.join(d, "priv.der")
+              pub_path = os.path.join(d, "pub.der")
+              sig_path = os.path.join(d, "sig.bin")
+              open(priv_path, "wb").write(pkcs8_der)
+              open(pub_path, "wb").write(spki_der)
+
+              subprocess.check_call([
+                  "openssl", "pkeyutl", "-sign",
+                  "-inkey", priv_path, "-keyform", "DER",
+                  "-rawin", "-in", dmg_path, "-out", sig_path
+              ])
+              subprocess.check_call([
+                  "openssl", "pkeyutl", "-verify", "-pubin",
+                  "-inkey", pub_path, "-keyform", "DER",
+                  "-rawin", "-in", dmg_path, "-sigfile", sig_path
+              ])
+              ed_sig = base64.b64encode(open(sig_path, "rb").read()).decode()
+
+          pub_date = email.utils.formatdate(time.time(), usegmt=True).replace("GMT", "+0000")
+          xml = f'''<?xml version="1.0" encoding="utf-8"?>
+          <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+            <channel>
+              <title>Editroom 中文汉化版</title>
+              <item>
+                <title>Editroom {os.environ["VERSION"]} 中文汉化版</title>
+                <pubDate>{pub_date}</pubDate>
+                <sparkle:version>{os.environ["BUILD"]}</sparkle:version>
+                <sparkle:shortVersionString>{os.environ["VERSION"]}</sparkle:shortVersionString>
+                <sparkle:minimumSystemVersion>{os.environ["MINIMUM"]}</sparkle:minimumSystemVersion>
+                <link>https://github.com/vvlang/Editroom-zh/releases/tag/{os.environ["TAG"]}</link>
+                <changes><![CDATA[已同步上游 Editroom {os.environ["VERSION"]}（Build {os.environ["BUILD"]}）最新特性与修复
+          完整简体中文界面与原生体验（中文版本开发者：VVLANG）
+          支持 Antigravity / Claude / ChatGPT 魔法剪辑与 MCP 协作]]></changes>
+                <enclosure url="https://github.com/vvlang/Editroom-zh/releases/download/{os.environ["TAG"]}/{os.environ["DMG_NAME"]}" sparkle:edSignature="{ed_sig}" length="{length}" type="application/octet-stream"/>
+              </item>
+            </channel>
+          </rss>
+          '''
+          lines = [line[10:] if line.startswith("          ") else line for line in xml.splitlines()]
+          with open("dist/appcast-zh.xml", "w", encoding="utf-8") as f:
+              f.write("\n".join(lines) + "\n")
+          print("OpenSSL verification against Info.plist SUPublicEDKey PASSED")
+          PY
+          cat dist/appcast-zh.xml
+
+      - name: Upload appcast-zh.xml and mark Release as latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ steps.meta.outputs.tag }}" dist/appcast-zh.xml --clobber
+          gh release edit "${{ steps.meta.outputs.tag }}" --latest
