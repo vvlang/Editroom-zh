@@ -276,6 +276,7 @@ struct EditroomApp: App {
             }
             CommandMenu("片段") {
                 Button("在播放头处分割") { model.splitAtPlayhead() }.keyboardShortcut(keys.menu(.split))
+                Button("合并片段") { model.joinClips() }.disabled(!model.canJoinClips)
                 Button("添加叠化") { model.addTransitionAtPlayhead() }.keyboardShortcut(keys.menu(.addDissolve))
                     .disabled(!model.canAddDissolve)
                 Button("均衡音频电平") { model.evenOutLevels() }

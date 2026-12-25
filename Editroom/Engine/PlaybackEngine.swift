@@ -234,14 +234,7 @@ final class PlaybackEngine {
             return
         }
 
-        let item = AVPlayerItem(asset: built.composition)
-        item.videoComposition = built.videoComposition
-        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
-            kCVPixelBufferPixelFormatTypeKey as String: frameFormat,
-            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
-        ])
-        item.add(output)
-        if let span = loopSpan { item.forwardPlaybackEndTime = CompositionBuilder.time(span.end) }
+        let (item, output) = makeItem(built.composition, look: built.videoComposition)
         // Playing: the new edit takes over in step with the playhead, with no pause.
         if playerRunning, handOff(item, output: output, signature: built.signature) { return }
         install(item, output: output, signature: built.signature, at: time)
@@ -356,6 +349,19 @@ final class PlaybackEngine {
             }
         }
         return h.finalize()
+    }
+
+    /// A player item for an edit, and the output its frames come from.
+    private func makeItem(_ asset: AVAsset, look: AVVideoComposition?) -> (AVPlayerItem, AVPlayerItemVideoOutput) {
+        let item = AVPlayerItem(asset: asset)
+        item.videoComposition = look
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: frameFormat,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+        ])
+        item.add(output)
+        if let span = loopSpan { item.forwardPlaybackEndTime = CompositionBuilder.time(span.end) }
+        return (item, output)
     }
 
     /// The new edit becomes the player's at once, at `time` (a seek, so a moment's pause while playing).
@@ -554,6 +560,12 @@ final class PlaybackEngine {
         guard hasAudio, playerRunning, !isSeeking, scheduledStart == nil, swapAt == nil, now - lastSyncCheck > 0.5 else { return }
         lastSyncCheck = now
         let host = CMClockGetTime(CMClockGetHostTimeClock())
+        // The picture's playing and the sound was never told to: a seek's own restart is lost if a loop comes round first.
+        if audio.isStopped {
+            afterSeek = .none
+            syncSound()
+            return
+        }
         guard let heard = audio.timelineTime(atHost: host), let timebase = player.currentItem?.timebase else { return }
         let seen = CMSyncConvertTime(host, from: CMClockGetHostTimeClock(), to: timebase).seconds
         if seen.isFinite, abs(heard - seen) > 0.04 { syncPicture() }
@@ -885,15 +897,14 @@ final class PlaybackEngine {
 
     /// A hand-over still waiting is finished at once: the new edit goes in at the playhead.
     private func settleHandoff() {
-        guard handingOff, let item = spare.currentItem, let output = spareOutput, let sig = spareSignature else { return }
+        guard handingOff, let waiting = spare.currentItem, let sig = spareSignature else { return }
         let t = player.currentTime().seconds
         endHandoff()
-        priming += 1
-        swapAt = nil
         spare.pause()
-        spare.replaceCurrentItem(with: nil)
-        spareOutput = nil
-        spareSignature = nil
+        dropSpare()
+        // An item of its own: a player lets go of one a little after it's told to, and AVFoundation throws (Editroom
+        // quits) if another player is given it before then.
+        let (item, output) = makeItem(waiting.asset, look: waiting.videoComposition)
         install(item, output: output, signature: sig, at: t.isFinite ? t : targetTime)
     }
 

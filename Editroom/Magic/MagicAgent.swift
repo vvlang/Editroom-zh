@@ -765,7 +765,7 @@ final class MagicAgent: ObservableObject {
         case "note_media": "记录素材"
         case "analyze_media": "分析素材"
         case "get_transcript": "听取对白"
-        case "add_clip", "trim_clip", "move_clip", "split_clip", "delete_clips", "remove_range", "set_sequence", "add_track": "剪辑"
+        case "add_clip", "trim_clip", "move_clip", "split_clip", "delete_clips", "remove_range", "insert_gap", "set_sequence", "add_track": "剪辑"
         case "set_grade": "调色"
         case "add_title", "set_title_style": "添加文字"
         case "search_media": "搜索素材"

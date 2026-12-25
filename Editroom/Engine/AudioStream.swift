@@ -25,6 +25,8 @@ final class AudioStream: @unchecked Sendable {
     /// Snapshot of playback state and stretch map for lock-free main-thread `timelineTime(atHost:)`.
     private struct SyncState {
         var generation: UInt64 = 0
+        /// Told to play and not to stop since, even if the sound hasn't started yet.
+        var asked = false
         var primeGeneration: UInt64 = 0
         var playing = false
         var stretches: [(render: CMTime, offset: CMTime)] = []
@@ -535,6 +537,7 @@ final class AudioStream: @unchecked Sendable {
         // `queue` is still draining or decoding the new start position.
         let gen = syncLock.withLock { state -> UInt64 in
             state.generation &+= 1
+            state.asked = true
             state.playing = false
             state.stretches = []
             state.primedTime = nil
@@ -627,6 +630,7 @@ final class AudioStream: @unchecked Sendable {
         // is busy decoding from the prior playback session.
         syncLock.withLock { state in
             state.generation &+= 1
+            state.asked = false
             state.playing = false
             state.stretches = []
             state.primedTime = nil
@@ -671,6 +675,9 @@ final class AudioStream: @unchecked Sendable {
             self.stretches = []
         }
     }
+
+    /// Not playing, nor about to.
+    var isStopped: Bool { syncLock.withLock { !$0.asked } }
 
     /// The timeline time being heard at host time `host` (nil while stopped), for checking against the picture.
     /// Lock-free with respect to `queue`, so the main thread never stalls on `AVAssetReader` I/O or decoding.
