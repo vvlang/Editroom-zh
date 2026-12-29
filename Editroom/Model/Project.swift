@@ -211,6 +211,9 @@ struct Clip: Identifiable, Codable, Hashable {
     var voiceIsolation: VoiceIsolation?
     /// An equalizer, on a sound clip.
     var eq: Equalizer?
+    /// Which of its file's recordings a sound clip plays, counting from 0 (a camera's mic and a clip-on one, say);
+    /// nil is the first.
+    var recording: Int?
 
     var isFreeze: Bool { freeze == true }
     var playsBackwards: Bool { reversed == true }
@@ -223,6 +226,9 @@ struct Clip: Identifiable, Codable, Hashable {
     var isTransformable: Bool { kind == .video || kind == .image || kind == .solid }
 
     var end: Double { start + duration }
+
+    /// What a clip's sound is known by: its file, or for a recording past the first, an id of that recording's own.
+    var soundID: UUID? { assetID.map { MediaRuntime.soundID($0, recording: recording ?? 0) } }
 
     /// Level from the fades at a time on the timeline, 0...1.
     func fadeGain(at t: Double) -> Double {
@@ -706,6 +712,12 @@ extension Project {
         if track.muted { return false }
         return !audioTracks.contains(where: \.solo) || track.solo
     }
+    /// The sound that goes with a clip: its own, or for a picture, the sound of the same file linked to it.
+    func sound(of c: Clip) -> Clip {
+        guard c.kind != .audio, let l = c.linkID else { return c }
+        return clips.first { $0.linkID == l && $0.kind == .audio && $0.assetID == c.assetID } ?? c
+    }
+
     func index(of id: UUID) -> Int? { clips.firstIndex { $0.id == id } }
 
     func tracks(_ kind: TrackKind) -> [Track] { kind == .video ? videoTracks : audioTracks }

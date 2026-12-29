@@ -18,6 +18,7 @@ final class PlaybackEngine {
     private var videoKey: Int?
     private(set) var duration: Double = 0
     private(set) var fps: Double = 30
+    private(set) var playbackRate: Float = 1
     /// An HDR project: frames are half-float HLG (8-bit would clip and band its highlights).
     private(set) var hdr = false
     private var frameFormat: OSType { hdr ? kCVPixelFormatType_64RGBAHalf : kCVPixelFormatType_32BGRA }
@@ -79,7 +80,7 @@ final class PlaybackEngine {
             }
             let elapsed = (nowHost - s.host).seconds
             if s.needsSync {
-                let expected = clamp(s.time + elapsed)
+                let expected = clamp(s.time + elapsed * Double(playbackRate))
                 if raw.isFinite && abs(raw - expected) <= 0.15 {
                     scheduledStart = nil
                     return max(0, raw)
@@ -134,7 +135,7 @@ final class PlaybackEngine {
                 var needsSpectral = false
                 for c in tClips {
                     if abs(c.speed - 1) > 1e-6 || c.isRamped { needsSpectral = true }
-                    guard let asset = c.assetID, let rate = media.runtimes[asset]?.audioRate, rate > 0 else { continue }
+                    guard let sound = media.soundID(c), let rate = media.runtimes[sound]?.audioRate, rate > 0 else { continue }
                     lengths[rate, default: 0] += c.duration
                 }
                 let rate = lengths.max { $0.value < $1.value }.map(\.key).flatMap { (8000...192_000).contains($0) ? $0 : nil } ?? 48000
@@ -258,7 +259,7 @@ final class PlaybackEngine {
             // An equalizer is heard without reading the sound again.
             c.eq = nil
             h.combine(c)
-            if let id = c.assetID, let rt = media.runtimes[id] {
+            if let id = media.soundID(c), let rt = media.runtimes[id] {
                 h.combine(ObjectIdentifier(rt))
                 h.combine(rt.reversedAudio != nil)
                 h.combine(rt.enhancedAudio != nil)
@@ -299,7 +300,7 @@ final class PlaybackEngine {
         }
         for c in clips {
             h.combine(c)
-            if let id = c.assetID, let rt = media.runtimes[id] {
+            if let id = media.soundID(c), let rt = media.runtimes[id] {
                 h.combine(ObjectIdentifier(rt))
                 h.combine(rt.reversedAudio != nil)
                 h.combine(rt.enhancedAudio != nil)
@@ -342,7 +343,7 @@ final class PlaybackEngine {
             for c in project.captionedClips {
                 h.combine(c.id); h.combine(c.start); h.combine(c.duration); h.combine(c.sourceStart)
                 h.combine(c.speed); h.combine(c.ramp); h.combine(c.reversed)
-                if let id = c.assetID, let tr = media.transcript(id) {
+                if let tr = media.transcript(c) {
                     h.combine(tr.words.count)
                     h.combine(tr.language)
                 }
@@ -379,7 +380,7 @@ final class PlaybackEngine {
         isSeeking = false
         movePicture(to: time)
         if wasRunning {
-            player.playImmediately(atRate: 1)
+            player.playImmediately(atRate: playbackRate)
             // The sound plays on regardless; the picture finds its place in it once the seek lands.
             afterSeek = .pictureToSound
         } else if wasPendingPlay {
@@ -403,7 +404,7 @@ final class PlaybackEngine {
                 // `playImmediately(atRate: 1)` (which can briefly play from the pre-seek position or cancel the seek).
                 if let overrideTime { targetTime = clamp(overrideTime) }
                 afterSeek = .startPlayback
-                if hasAudio {
+                if hasAudio, playbackRate == 1 {
                     AudioKeepAlive.shared.touch()
                     audio.prime(at: targetTime)
                 }
@@ -427,7 +428,8 @@ final class PlaybackEngine {
         let lat = audio.outputLatency
         let keepAliveHot = AudioKeepAlive.shared.isWarm
         let dacIdle = !keepAliveHot && (CACurrentMediaTime() - lastPausedAt > 2.0)
-        let primed = hasAudio && audio.isPrimed(at: t)
+        let rate = playbackRate
+        let primed = hasAudio && rate == 1 && audio.isPrimed(at: t)
         let margin = primed ? (dacIdle ? 0.035 : 0.014) : (dacIdle ? 0.045 : 0.025)
         let lead = lat + margin
         let host = CMTimeAdd(CMClockGetTime(CMClockGetHostTimeClock()), CMTime(seconds: lead, preferredTimescale: 1_000_000_000))
@@ -436,21 +438,21 @@ final class PlaybackEngine {
         // Passing `.invalid` when the decoder is already parked at `t` avoids an internal re-seek/preroll on large long-GOP files.
         let parked = raw.isFinite && abs(raw - t) <= frameTolerance
         if !hasAudio {
-            audio.start(at: t, host: host)
+            audio.start(at: t, host: host, rate: rate)
             scheduledStart = (t, host, !parked)
             lastSyncCheck = CACurrentMediaTime()
-            player.setRate(1, time: parked ? .invalid : CompositionBuilder.time(t), atHostTime: host)
+            player.setRate(playbackRate, time: parked ? .invalid : CompositionBuilder.time(t), atHostTime: host)
         } else if primed {
             scheduledStart = (t, host, !parked)
             lastSyncCheck = CACurrentMediaTime()
-            player.setRate(1, time: parked ? .invalid : CompositionBuilder.time(t), atHostTime: host)
-            audio.start(at: t, host: host) { [weak self] actualHost in
+            player.setRate(playbackRate, time: parked ? .invalid : CompositionBuilder.time(t), atHostTime: host)
+            audio.start(at: t, host: host, rate: rate) { [weak self] actualHost in
                 guard abs((actualHost - host).seconds) > 0.004 else { return }
                 Task { @MainActor [weak self] in
                     guard let self, self.playToken == token else { return }
                     self.scheduledStart = (t, actualHost, true)
                     self.lastSyncCheck = CACurrentMediaTime()
-                    self.player.setRate(1, time: CompositionBuilder.time(t), atHostTime: actualHost)
+                    self.player.setRate(self.playbackRate, time: CompositionBuilder.time(t), atHostTime: actualHost)
                 }
             }
         } else {
@@ -465,9 +467,9 @@ final class PlaybackEngine {
                 let stillParked = cur.isFinite && abs(cur - t) <= self.frameTolerance
                 self.scheduledStart = (t, actualHost, !stillParked)
                 self.lastSyncCheck = CACurrentMediaTime()
-                self.player.setRate(1, time: stillParked ? .invalid : CompositionBuilder.time(t), atHostTime: actualHost)
+                self.player.setRate(self.playbackRate, time: stillParked ? .invalid : CompositionBuilder.time(t), atHostTime: actualHost)
             }
-            audio.start(at: t, host: host) { actualHost in
+            audio.start(at: t, host: host, rate: rate) { actualHost in
                 Task { @MainActor in launchVideo(actualHost) }
             }
             // Safety fallback: never leave AVPlayer permanently waiting if audio startup stalls.
@@ -489,7 +491,7 @@ final class PlaybackEngine {
     /// Pre-primes `AudioStream` at `time` shortly after pausing, seeking, scrubbing, or rebuilding while paused.
     func scheduleAudioPrime(at time: Double, delay: Double = 0.035) {
         cancelAudioPrime()
-        guard !isPlaying, duration > 0, hasAudio else { return }
+        guard playbackRate == 1, !isPlaying, duration > 0, hasAudio else { return }
         AudioKeepAlive.shared.touch()
         let target = clamp(time)
         let work = DispatchWorkItem { [weak self] in
@@ -517,6 +519,22 @@ final class PlaybackEngine {
         scheduleAudioPrime(at: targetTime, delay: 0.04)
     }
 
+    /// How fast the edit plays, for watching only. Set while paused; playing uses it from the next start.
+    func setPlaybackRate(_ rate: Float) {
+        guard rate != playbackRate else { return }
+        cancelAudioPrime()
+        playbackRate = rate
+        // Back at normal speed the opening sound is made ready again, as after a pause.
+        scheduleAudioPrime(at: targetTime)
+    }
+
+    /// Testing: how far the sound is from the picture now, in seconds of the edit (nil: not known).
+    var soundOffset: Double? {
+        let host = CMClockGetTime(CMClockGetHostTimeClock())
+        guard let heard = audio.timelineTime(atHost: host), let timebase = player.currentItem?.timebase else { return nil }
+        return heard - CMSyncConvertTime(host, from: CMClockGetHostTimeClock(), to: timebase).seconds
+    }
+
     /// Updates `targetTime` while paused without issuing a redundant seek when the viewer is already showing that frame.
     func setPausedTime(_ time: Double) {
         guard !isPlaying, !isSeeking else { return }
@@ -534,7 +552,7 @@ final class PlaybackEngine {
     private func syncPicture() {
         let host = CMTimeAdd(CMClockGetTime(CMClockGetHostTimeClock()), CMTime(seconds: 0.03, preferredTimescale: 1_000_000_000))
         guard playerRunning, let t = audio.timelineTime(atHost: host) else { syncSound(); return }
-        player.setRate(1, time: CompositionBuilder.time(t), atHostTime: host)
+        player.setRate(playbackRate, time: CompositionBuilder.time(t), atHostTime: host)
     }
 
     /// The sound starts again in step with the picture as it plays: at the moment, a little from now,
@@ -546,7 +564,7 @@ final class PlaybackEngine {
         let t = CMSyncConvertTime(host, from: CMClockGetHostTimeClock(), to: timebase).seconds
         guard t.isFinite else { return }
         audio.setLoop(loopSpan)
-        audio.start(at: t, host: host)
+        audio.start(at: t, host: host, rate: playbackRate)
     }
 
     /// Each half second while playing: if the sound has come apart from the picture (more than about a
@@ -568,7 +586,7 @@ final class PlaybackEngine {
         }
         guard let heard = audio.timelineTime(atHost: host), let timebase = player.currentItem?.timebase else { return }
         let seen = CMSyncConvertTime(host, from: CMClockGetHostTimeClock(), to: timebase).seconds
-        if seen.isFinite, abs(heard - seen) > 0.04 { syncPicture() }
+        if seen.isFinite, abs(heard - seen) > 0.04 * Double(max(1, playbackRate)) { syncPicture() }
     }
 
     /// Only one seek in flight. Coalesce pointer moves, never substitute a nearby keyframe:
@@ -585,7 +603,7 @@ final class PlaybackEngine {
             cancelAudioPrime()
             audio.stop()
             afterSeek = .startSound
-        } else if primeAudio, hasAudio, duration > 0 {
+        } else if primeAudio, hasAudio, playbackRate == 1, duration > 0 {
             // Prime opening audio in parallel with AVPlayer's exact seek (e.g. Up/Down cut jumps) so
             // pressing Play right away hits the warm/primed path with zero decode delay.
             AudioKeepAlive.shared.touch()
@@ -721,8 +739,8 @@ final class PlaybackEngine {
             return
         }
         guard spareReady, playerRunning else { return }
-        let left = span.end - player.currentTime().seconds
-        if left < 0.25 { startSpare(in: max(0, left)) }
+        let secondsLeft = (span.end - player.currentTime().seconds) / Double(playbackRate)
+        if secondsLeft < 0.25 { startSpare(in: max(0, secondsLeft)) }
     }
 
     /// Starts the waiting spare `seconds` from now, on the host clock.
@@ -730,7 +748,7 @@ final class PlaybackEngine {
         guard spareReady, swapAt == nil else { return }
         let now = CMClockGetTime(CMClockGetHostTimeClock())
         let at = CMTimeAdd(now, CMTime(seconds: seconds, preferredTimescale: 1_000_000_000))
-        spare.setRate(1, time: .invalid, atHostTime: at)
+        spare.setRate(playbackRate, time: .invalid, atHostTime: at)
         swapAt = at.seconds
         spareReady = false
     }
@@ -841,9 +859,10 @@ final class PlaybackEngine {
     private func handOff(_ item: AVPlayerItem, output: AVPlayerItemVideoOutput, signature sig: Int) -> Bool {
         if swapAt != nil { cancelSwap() }
         let now = player.currentTime().seconds
+        let speed = Double(playbackRate)
         guard now.isFinite else { return false }
         let end = min(duration, loopSpan?.end ?? .infinity)
-        guard now + 0.6 < end - 0.1 else { return false }
+        guard now + 0.6 * speed < end - 0.1 else { return false }
         priming += 1
         let generation = priming
         spareReady = false
@@ -851,7 +870,7 @@ final class PlaybackEngine {
         spare.replaceCurrentItem(with: item)
         // Fast keyframe-only hint so AVPlayer doesn't waste decoder work on frame 0 while loading.
         let hintSlack = CMTime(seconds: 0.5, preferredTimescale: 600)
-        spare.seek(to: CompositionBuilder.time(now + max(0.06, handoffPrep * 1.5 + 0.03)),
+        spare.seek(to: CompositionBuilder.time(now + max(0.06, handoffPrep * 1.5 + 0.03) * speed),
                    toleranceBefore: hintSlack, toleranceAfter: hintSlack)
         spareOutput = output
         spareSignature = sig
@@ -867,12 +886,12 @@ final class PlaybackEngine {
             for _ in 0..<3 {
                 guard item.status == .readyToPlay, self.isPlaying, generation == self.priming else { break }
                 let asked = CACurrentMediaTime()
-                let target = self.player.currentTime().seconds + lead
+                let target = self.player.currentTime().seconds + lead * speed
                 guard target < end - 0.1 else { break }
                 let landed = await next.seek(to: CompositionBuilder.time(target), toleranceBefore: .zero, toleranceAfter: .zero)
                 guard generation == self.priming else { return }
                 guard landed else { break }
-                let ready = await next.preroll(atRate: 1)
+                let ready = await next.preroll(atRate: self.playbackRate)
                 guard generation == self.priming else { return }
                 guard ready, self.isPlaying else { break }
                 let elapsed = CACurrentMediaTime() - asked
@@ -881,9 +900,9 @@ final class PlaybackEngine {
                 // the time it reports is only near enough).
                 let host = CMClockGetHostTimeClock()
                 let at = self.player.currentItem?.timebase.map { CMSyncConvertTime(CompositionBuilder.time(target), from: $0, to: host) }
-                    ?? CMTimeAdd(CMClockGetTime(host), CMTime(seconds: target - self.player.currentTime().seconds, preferredTimescale: 1_000_000_000))
+                    ?? CMTimeAdd(CMClockGetTime(host), CMTime(seconds: (target - self.player.currentTime().seconds) / speed, preferredTimescale: 1_000_000_000))
                 if at.isNumeric, at.seconds - CMClockGetTime(host).seconds > 0.01 {
-                    next.setRate(1, time: CompositionBuilder.time(target), atHostTime: at)
+                    next.setRate(self.playbackRate, time: CompositionBuilder.time(target), atHostTime: at)
                     self.swapAt = at.seconds
                     return
                 }
@@ -961,7 +980,7 @@ final class PlaybackEngine {
                   generation == self.priming else { return }
             let landed = await player.seek(to: CompositionBuilder.time(span.start), toleranceBefore: .zero, toleranceAfter: .zero)
             guard landed, generation == self.priming, player.rate == 0 else { return }
-            let ready = await player.preroll(atRate: 1)
+            let ready = await player.preroll(atRate: self.playbackRate)
             guard ready, generation == self.priming else { return }
             self.spareReady = true
         }

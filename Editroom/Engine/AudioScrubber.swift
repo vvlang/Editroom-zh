@@ -82,7 +82,11 @@ final class AudioScrubber: @unchecked Sendable {
         var h = Hasher()
         h.combine(project.audioTracks)
         // Scrubbing plays without the equalizers, so a change to one doesn't render the mix again.
-        for var c in project.clips where c.kind == .audio { c.eq = nil; h.combine(c) }
+        for var c in project.clips where c.kind == .audio {
+            c.eq = nil
+            h.combine(c)
+            if c.recording != nil { h.combine(media.soundID(c).flatMap { media.runtimes[$0] }?.reversedAudio != nil) }
+        }
         for a in project.assets where a.kind != .image { h.combine(a.id); h.combine(media.runtimes[a.id] != nil); h.combine(media.runtimes[a.id]?.reversedAudio != nil) }
         let print = h.finalize()
         guard print != fingerprint else { return }

@@ -48,9 +48,11 @@ final class Workspace: ObservableObject {
     func select(_ model: EditorModel) {
         guard model !== active, tabs.contains(where: { $0 === model }), !locked else { return }
         if NSApp.keyWindow?.firstResponder is NSText { NSApp.keyWindow?.makeFirstResponder(nil) }
-        active.suspend()
+        let last = active
+        last.suspend()
         active = model
         model.resume()
+        model.takeTimelineSize(from: last)
         watchActive()
         AppDelegate.shared?.model = model
         remember()
@@ -173,6 +175,7 @@ final class Workspace: ObservableObject {
             let next = tabs[min(i, tabs.count - 1)]
             active = next
             next.resume()
+            next.takeTimelineSize(from: model)
             watchActive()
             AppDelegate.shared?.model = next
         }

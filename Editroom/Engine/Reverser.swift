@@ -385,7 +385,7 @@ enum ReverseAudio {
         let stamp = "\(source.path)|\(attrs?[.size] ?? 0)|\(attrs?[.modificationDate] ?? Date.distantPast)|\(attrs?[.systemFileNumber] ?? 0)"
         var hash: UInt64 = 0xcbf29ce484222325
         for byte in stamp.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
-        return source.deletingPathExtension().lastPathComponent + "-" + String(hash, radix: 36)
+        return source.deletingPathExtension().lastPathComponent + "-" + String(hash, radix: 36) + (source.recording > 0 ? "-r\(source.recording)" : "")
     }
 
     /// Writes the whole sound of a file backwards as 16-bit stereo WAV. The decoded sound goes to

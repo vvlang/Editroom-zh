@@ -149,7 +149,7 @@ extension Project {
     mutating func removeCaptions(_ ids: Set<UUID>) {
         for i in clips.indices where ids.contains(clips[i].id) { clips[i].captioned = nil }
         if !clips.contains(where: { $0.captioned == true }) { return removeCaptionTrack() }
-        let still = Set(clips.filter { $0.captioned == true }.compactMap(\.assetID))
+        let still = Set(clips.filter { $0.captioned == true }.compactMap(\.soundID))
         captionFixes = captionFixes?.filter { still.contains($0.key) }
         if captionFixes?.isEmpty == true { captionFixes = nil }
     }
@@ -167,7 +167,9 @@ extension Project {
     mutating func setCaptionText(_ block: CaptionBlock, to text: String) {
         let new = text.split(whereSeparator: \.isWhitespace).map(String.init)
         let said = block.covered
-        var fixes = captionFixes?[block.assetID] ?? []
+        // Kept by what was heard: a file's recordings each have their own words.
+        let heard = clip(block.clipID)?.soundID ?? block.assetID
+        var fixes = captionFixes?[heard] ?? []
         func set(_ source: Double, _ t: String, merged: Bool = false) {
             fixes.removeAll { abs($0.start - source) < 0.0005 }
             fixes.append(CaptionFix(start: source, text: t, merged: merged ? true : nil))
@@ -181,7 +183,7 @@ extension Project {
             for (i, source) in said.enumerated() { set(source, i == 0 ? new.joined(separator: " ") : "", merged: i > 0) }
         }
         if captionFixes == nil { captionFixes = [:] }
-        captionFixes?[block.assetID] = fixes.sorted { $0.start < $1.start }
+        captionFixes?[heard] = fixes.sorted { $0.start < $1.start }
     }
 }
 
@@ -194,11 +196,11 @@ enum CaptionLayout {
     /// A pause this long starts a new caption.
     static let pause = 0.5
 
-    static func blocks(_ project: Project, transcript: (MediaAsset) -> Transcript?) -> [CaptionBlock] {
+    static func blocks(_ project: Project, transcript: (Clip) -> Transcript?) -> [CaptionBlock] {
         var out: [CaptionBlock] = []
         for clip in project.captionedClips {
-            guard let asset = project.asset(clip.assetID), let script = transcript(asset), !script.isEmpty else { continue }
-            out += blocks(for: clip, asset: asset, words: script.words, fixes: project.captionFixes?[asset.id] ?? [])
+            guard let asset = project.asset(clip.assetID), let script = transcript(clip), !script.isEmpty else { continue }
+            out += blocks(for: clip, asset: asset, words: script.words, fixes: project.captionFixes?[clip.soundID ?? asset.id] ?? [])
         }
         out.sort { $0.start < $1.start }
         // Overlapping speech (two people at once): each caption gives way to the next.

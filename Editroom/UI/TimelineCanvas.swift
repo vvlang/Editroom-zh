@@ -210,20 +210,7 @@ final class TimelineCanvas: NSView {
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        let state = view
-        DispatchQueue.main.async {
-            if state.viewWidth != newSize.width { state.viewWidth = newSize.width }
-            if state.viewHeight != newSize.height { state.viewHeight = newSize.height }
-            if state.needsInitialCentering, newSize.height > 0 {
-                state.needsInitialCentering = false
-                self.model.fitRows()
-            }
-            if state.needsInitialFit, newSize.width > 80 {
-                state.needsInitialFit = false
-                if self.model.project.duration > 0 { self.model.zoomToFit() }
-            }
-            self.model.clampView()
-        }
+        DispatchQueue.main.async { self.model.timelineSized(self.bounds.size) }
         skimView.frame.size = CGSize(width: SkimLineView.width, height: newSize.height)
         skimView.needsDisplay = true
         playheadView.frame.size = CGSize(width: PlayheadView.width, height: newSize.height)
@@ -1734,7 +1721,7 @@ final class TimelineCanvas: NSView {
                 q.clips[i] = c
             }
         }
-        return CaptionLayout.blocks(q) { model.media.transcript($0.id) }
+        return CaptionLayout.blocks(q) { model.media.transcript($0) }
     }
 
     private func drawCaptions(_ ctx: CGContext, lane: CGRect, dim: Bool) {
@@ -2043,6 +2030,9 @@ final class TimelineCanvas: NSView {
                 default: return asset?.name ?? "缺失"
                 }
             }()
+            if c.kind == .audio, let file = c.assetID.flatMap({ model.media.runtimes[$0] }), file.recordings.count > 1 {
+                label += "  ·  " + file.recordingName(file.recording(of: c))
+            }
             if c.isFreeze { label += "   定格" } else if abs(c.speed - 1) > 0.001 { label += "   \(Int((c.speed * 100).rounded()))%" }
             if c.isReversed { label += "   倒放" }
             if c.kind == .audio, abs(c.gainDB) > 0.05 { label += "   " + formatDB(c.gainDB) }

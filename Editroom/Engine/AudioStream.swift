@@ -197,6 +197,13 @@ final class AudioStream: @unchecked Sendable {
     /// Where each stretch of render time starts, for telling which timeline time is being heard.
     private var stretches: [(render: CMTime, offset: CMTime)] = []
     private var playing = false
+    /// How fast it plays (Playback Speed).
+    private var playbackRate: Float = 1
+
+    /// Converts a host-clock delay to the amount of audio consumed during that delay.
+    private func renderDelay(_ delay: CMTime) -> CMTime {
+        playbackRate == 1 ? delay : CMTimeMultiplyByFloat64(delay, multiplier: Double(playbackRate))
+    }
     /// The tracks of the last load: a lane of any other track is only waiting to be taken out once stopped.
     private var wanted = Set<UUID>()
     private var deviceListener: AudioObjectPropertyListenerBlock?
@@ -352,7 +359,7 @@ final class AudioStream: @unchecked Sendable {
                     if self.playing, !t.tracks.isEmpty { joining.append(lane) }
                 }
             }
-            let minHandoff = self.synchronizer.currentTime() + self.latency + CMTime(seconds: 0.03, preferredTimescale: 48000)
+            let minHandoff = self.synchronizer.currentTime() + self.renderDelay(self.latency + CMTime(seconds: 0.03, preferredTimescale: 48000))
             let hasReceivers = !joining.isEmpty || !updated.isEmpty
             let emptyingEnd = hasReceivers
                 ? emptying.compactMap(\.queuedEnd).filter { $0.render > minHandoff }.max(by: { $0.render < $1.render })
@@ -529,9 +536,9 @@ final class AudioStream: @unchecked Sendable {
     }
 
     /// Starts the sound at timeline time `t`, heard from host time `host` (the picture starts then too).
-    /// `onHostReady` is invoked with the actual `startHost` passed to `synchronizer.setRate(1, ...)` so the
+    /// `onHostReady` is invoked with the actual `startHost` passed to the synchronizer so the
     /// picture player can lock onto the exact same host time even if cold audio decoding pushed `startHost` forward.
-    func start(at t: Double, host: CMTime, onHostReady: (@Sendable (CMTime) -> Void)? = nil) {
+    func start(at t: Double, host: CMTime, rate: Float = 1, onHostReady: (@Sendable (CMTime) -> Void)? = nil) {
         // Synchronously invalidate the previous playback generation before hopping to `queue` so
         // `timelineTime(atHost:)` can never return a stale time from a prior playback session while
         // `queue` is still draining or decoding the new start position.
@@ -547,7 +554,8 @@ final class AudioStream: @unchecked Sendable {
             guard self.syncLock.withLock({ $0.generation == gen }) else { return }
             let start = CompositionBuilder.time(t)
             let compID = self.composition.map(ObjectIdentifier.init)
-            let usePrimed = !self.playing
+            // Paused buffers are prepared for normal speed. Decode a longer lead for faster playback.
+            let usePrimed = rate == 1 && !self.playing
                 && !self.lanes.values.contains(where: { $0.renderer.status == .failed })
                 && (self.primed.map {
                     abs(($0.time - start).seconds) < 0.002
@@ -555,13 +563,14 @@ final class AudioStream: @unchecked Sendable {
                         && $0.duration == self.duration
                 } ?? false)
             self.primed = nil
+            self.playbackRate = rate
             AudioKeepAlive.shared.setPlaying(true)
 
             if usePrimed {
                 // Opening audio buffers are already sitting in CoreAudio's queue — just start the clock!
                 let minHost = CMClockGetTime(CMClockGetHostTimeClock()) + self.latency + CMTime(seconds: 0.008, preferredTimescale: 1_000_000_000)
                 let startHost = CMTimeMaximum(host, minHost)
-                self.synchronizer.setRate(1, time: start, atHostTime: startHost)
+                self.synchronizer.setRate(rate, time: start, atHostTime: startHost)
                 self.playing = true
                 self.stretches = [(start, .zero)]
                 self.syncLock.withLock {
@@ -603,14 +612,14 @@ final class AudioStream: @unchecked Sendable {
                 lane.readEnd = lane.tracks.isEmpty ? nil : (start, start)
                 lane.feed = self.makeFeed(lane, from: start, offset: .zero, lead: Self.startLead)
             }
-            self.pump(until: start + self.latency + Self.ahead)
+            self.pump(until: start + self.renderDelay(self.latency + Self.ahead))
             guard self.syncLock.withLock({ $0.generation == gen }) else { return }
             // Never start the clock closer than `latency + 8ms` after decode finishes, or CoreAudio's HAL
             // render callback will already be past `start` and clip the opening audio transient.
             let minHost = CMClockGetTime(CMClockGetHostTimeClock()) + self.latency + CMTime(seconds: 0.008, preferredTimescale: 1_000_000_000)
             let startHost = CMTimeMaximum(host, minHost)
             // Render time is timeline time at the start.
-            self.synchronizer.setRate(1, time: start, atHostTime: startHost)
+            self.synchronizer.setRate(rate, time: start, atHostTime: startHost)
             self.playing = true
             self.syncLock.withLock {
                 guard $0.generation == gen else { return }
@@ -710,7 +719,7 @@ final class AudioStream: @unchecked Sendable {
         lane.feed = nil
         lane.held = nil
         guard !lane.tracks.isEmpty else { return }
-        let floor = minStart ?? (synchronizer.currentTime() + latency + CMTime(seconds: 0.03, preferredTimescale: 48000))
+        let floor = minStart ?? (synchronizer.currentTime() + renderDelay(latency + CMTime(seconds: 0.03, preferredTimescale: 48000)))
         let own = lane.queuedEnd.flatMap { $0.render > floor ? $0 : nil }
         let end: (render: CMTime, media: CMTime)?
         if let own {
@@ -732,7 +741,7 @@ final class AudioStream: @unchecked Sendable {
     /// A lane joins in while playing: its sound starts a moment ahead of what's being heard.
     private func join(_ lane: Lane, pumpNow: Bool = true) {
         guard !lane.tracks.isEmpty else { return }
-        let at = synchronizer.currentTime() + latency + CMTime(seconds: 0.1, preferredTimescale: 48000)
+        let at = synchronizer.currentTime() + renderDelay(latency + CMTime(seconds: 0.1, preferredTimescale: 48000))
         guard let stretch = stretch(at: at) else { return }
         let media = at - stretch.offset
         lane.feed?.reader.cancelReading()
@@ -812,7 +821,7 @@ final class AudioStream: @unchecked Sendable {
     /// Keeps every lane topped up to `ahead` of what's being heard (or up to `customLimit` when priming).
     private func pump(until customLimit: CMTime? = nil) {
         guard playing || customLimit != nil else { return }
-        let limit = customLimit ?? (synchronizer.currentTime() + latency + Self.ahead)
+        let limit = customLimit ?? (synchronizer.currentTime() + renderDelay(latency + Self.ahead))
         for lane in lanes.values {
             // A renderer that has failed (the output turned it down): a fresh one in its place, picking up just
             // ahead of what's heard, rather than silence until Editroom is opened again.

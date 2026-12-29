@@ -213,11 +213,10 @@ enum CompositionBuilder {
                         shown.sourceStart = clip.sourceTime(at: shown.start)
                         hash(shown, media: media, into: &hasher)
                         let limit = Int(max(canvas.width, canvas.height).rounded())
-                        let fills = !rt.hasAlpha && asset.height > 0 && canvas.height > 0 && abs((Double(asset.width) / Double(asset.height)) / Double(canvas.width / canvas.height) - 1) < 0.005
                         layers.append(RenderLayer(clip: clip, source: .reversed(frames, rt.orientation, limit: limit, clock: SourceClock(shown), length: length),
                                                   cube: GradeBaker.cube(for: clip.grade, log: color.isLog), color: color, plan: plan,
                                                   scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown), reversedLength: length) : nil,
-                                                  fillsCanvas: fills, hasAlpha: rt.hasAlpha))
+                                                  hasAlpha: rt.hasAlpha))
                     case .video where clip.assetID.flatMap { media.runtimes[$0] }.map { $0.hasAlpha || (hdr ? !$0.sourceColor.isHDR : !$0.sourceColor.isStandard) } == true:
                         // Read from the file as it plays, so the compositor gets the file's own pixels; no composition
                         // track needed. Alpha uses RGB here because composition tracks negotiate opaque YUV.
@@ -229,12 +228,10 @@ enum CompositionBuilder {
                         if !clip.isFreeze { shown.sourceStart = clip.sourceTime(at: shown.start) }
                         hash(shown, media: media, into: &hasher)
                         let limit = Int(max(canvas.width, canvas.height).rounded())
-                        let asset = project.asset(id)
-                        let fills = !rt.hasAlpha && (asset.map { $0.height > 0 && canvas.height > 0 && abs((Double($0.width) / Double($0.height)) / Double(canvas.width / canvas.height) - 1) < 0.005 } ?? false)
                         layers.append(RenderLayer(clip: clip, source: .decoded(frames, rt.orientation, limit: limit, clock: SourceClock(shown)),
                                                   cube: GradeBaker.cube(for: clip.grade, log: color.isLog), color: color, plan: plan,
                                                   scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown)) : nil,
-                                                  fillsCanvas: fills, hasAlpha: rt.hasAlpha))
+                                                  hasAlpha: rt.hasAlpha))
                     case .video:
                         guard let id = clip.assetID, let rt = media.runtimes[id], let src = rt.videoTrack else { continue }
                         let lane = index % 2
@@ -249,11 +246,8 @@ enum CompositionBuilder {
                         shown.duration += plan.leadIn + plan.tailOut
                         guard let ct = compTracks[lane], insert(shown, source: src, range: rt.videoRange, into: ct, cursor: &cursors[lane]) else { continue }
                         hash(shown, media: media, into: &hasher)
-                        let asset = project.asset(id)
-                        let fills = asset.map { $0.height > 0 && canvas.height > 0 && abs((Double($0.width) / Double($0.height)) / Double(canvas.width / canvas.height) - 1) < 0.005 } ?? false
                         layers.append(RenderLayer(clip: clip, source: .track(ct.trackID, rt.orientation), cube: GradeBaker.cube(for: clip.grade, log: color.isLog), color: color, plan: plan,
-                                                  scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown)) : nil,
-                                                  fillsCanvas: fills))
+                                                  scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown)) : nil))
                     case .image:
                         guard let cg = media.still(clip.assetID) else { continue }
                         let img = CIImage(cgImage: cg)
@@ -263,12 +257,12 @@ enum CompositionBuilder {
                                                                            tx: (frame.width - e.width * s) / 2,
                                                                            ty: (frame.height - e.height * s) / 2))
                         let hasAlpha = cg.alphaInfo != .none && cg.alphaInfo != .noneSkipFirst && cg.alphaInfo != .noneSkipLast
-                        let fills = !hasAlpha && e.height > 0 && canvas.height > 0 && abs((e.width / e.height) / (canvas.width / canvas.height) - 1) < 0.005
-                        layers.append(RenderLayer(clip: clip, source: .image(fitted), cube: GradeBaker.cube(for: clip.grade), plan: plan, fillsCanvas: fills))
+                        let fills = !hasAlpha && RenderLayer.fillsCanvas(e.size, canvas)
+                        layers.append(RenderLayer(clip: clip, source: .image(fitted, fillsCanvas: fills), cube: GradeBaker.cube(for: clip.grade), plan: plan))
                     case .solid:
                         let c = clip.color
                         // Solids aren't graded, like titles: their colour is what's set.
-                        layers.append(RenderLayer(clip: clip, source: .color(CIColor(red: c.r, green: c.g, blue: c.b, alpha: c.a)), cube: nil, plan: plan, fillsCanvas: c.a >= 0.999))
+                        layers.append(RenderLayer(clip: clip, source: .color(CIColor(red: c.r, green: c.g, blue: c.b, alpha: c.a)), cube: nil, plan: plan))
                     case .text:
                         guard let img = TextRenderer.image(clip.text, renderSize: canvas) else { continue }
                         // Titles aren't graded (one from before keeps its grade saved, but it isn't drawn), nor are solids.
@@ -324,13 +318,13 @@ enum CompositionBuilder {
                 let duckLow = dbToLinear(track.duckDB)
                 for clip in clips {
                     guard clip.speedRange.hi <= 32, clip.speedRange.lo >= 1.0 / 32,
-                          let id = clip.assetID, let rt = media.runtimes[id], var src = rt.audioTrack else { continue }
+                          let id = media.soundID(clip), let rt = media.runtimes[id], var src = rt.audioTrack else { continue }
                     var clip = clip
                     var sourceRange = rt.audioRange
                     if clip.playsBackwards {
                         // The reversed sound runs from the end of the file's sound; line it up with the
                         // file's length, which a reversed clip's source time is measured from.
-                        guard let r = media.reversedAudio(id), let length = project.asset(id)?.duration else { hasher.combine(-1); continue }
+                        guard let r = media.reversedAudio(id), let length = project.asset(clip.assetID)?.duration else { hasher.combine(-1); continue }
                         clip.sourceStart += r.range.duration.seconds - length
                         clip.ramp = clip.ramp?.shifted(by: r.range.duration.seconds - length)
                         src = r.track
@@ -473,7 +467,7 @@ enum CompositionBuilder {
         // Captions: read from what's said in the captioned clips, unless the caption track is hidden.
         var captions: [CaptionLayer] = []
         if includeVideo, let track = project.captions, !track.hidden {
-            captions = CaptionRenderer.layers(CaptionLayout.blocks(project) { media.transcript($0.id) }, style: track.style)
+            captions = CaptionRenderer.layers(CaptionLayout.blocks(project) { media.transcript($0) }, style: track.style)
         }
         let fullInstruction = TimelineInstruction(timeRange: range, layers: layers, trackIDs: requiredTracks, canvas: canvas, offset: offset,
                                                   captions: captions, upscale: upscale && !hdr, hdr: hdr)
@@ -565,7 +559,7 @@ enum CompositionBuilder {
         hasher.combine(clip.assetID)
         // The file the item has open: reloaded from disk (a rotated copy saved over it), it's a new one, so the
         // player builds afresh instead of keeping what it made from the old file.
-        if let id = clip.assetID, let rt = media.runtimes[id] { hasher.combine(ObjectIdentifier(rt)) }
+        if let id = media.soundID(clip), let rt = media.runtimes[id] { hasher.combine(ObjectIdentifier(rt)) }
         hasher.combine(clip.start)
         hasher.combine(clip.duration)
         hasher.combine(clip.sourceStart)

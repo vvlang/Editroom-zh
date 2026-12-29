@@ -355,6 +355,13 @@ struct EditroomApp: App {
                 Toggle("浏览", isOn: bind(\.skimming)).keyboardShortcut(keys.menu(.skimming))
                 Toggle("音频刮擦", isOn: bind(\.audioScrub)).keyboardShortcut(keys.menu(.audioScrubbing))
                 Toggle("视频示波器", isOn: bind(\.showScopes))
+                Toggle("循环播放", isOn: bind(\.loop)).keyboardShortcut(keys.menu(.loop))
+                Menu("播放速度") {
+                    ForEach(EditorModel.playbackSpeeds, id: \.self) { speed in
+                        Toggle(speed == 1 ? "1×（正常）" : EditorModel.speedLabel(speed),
+                               isOn: Binding(get: { model.playbackSpeed == speed }, set: { _ in model.setPlaybackSpeed(speed) }))
+                    }
+                }
             }
             CommandGroup(before: .windowArrangement) {
                 Button("显示上一个标签页") { workspace.selectPrevious() }.keyboardShortcut(keys.menu(.previousTab))

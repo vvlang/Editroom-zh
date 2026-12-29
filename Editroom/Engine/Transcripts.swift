@@ -102,6 +102,18 @@ struct Transcript: Codable, Equatable {
     }
 }
 
+/// A recording past the first in a file goes by the file's address with "#recording=1" after it (see
+/// `MediaRuntime.soundURL`), so what's made from it is kept apart from the file's own.
+extension URL {
+    var recording: Int { fragment.flatMap { $0.hasPrefix("recording=") ? Int($0.dropFirst(10)) : nil } ?? 0 }
+    fileprivate var soundKey: String { recording > 0 ? "\(path)#recording=\(recording)" : path }
+    fileprivate init(soundKey key: String) {
+        guard let r = key.range(of: #"#recording=\d+$"#, options: .regularExpression) else { self.init(fileURLWithPath: key); return }
+        let file = URL(fileURLWithPath: String(key[..<r.lowerBound]))
+        self = URL(string: file.absoluteString + key[r]) ?? file
+    }
+}
+
 /// Transcripts for the library: made in the background, one file at a time, and kept on disk by file.
 @MainActor
 final class Transcripts: ObservableObject {
@@ -160,7 +172,7 @@ final class Transcripts: ObservableObject {
             let known = Set(made.keys).union(states.keys.filter { states[$0] != .working })
             made.removeAll()
             for path in known { states[path] = nil }
-            for path in known.sorted() { make(URL(fileURLWithPath: path)) }
+            for path in known.sorted() { make(URL(soundKey: path)) }
         }
     }
 
@@ -175,9 +187,9 @@ final class Transcripts: ObservableObject {
 
     /// A file changed on disk: what was heard in it goes (its saved transcript is named for the old file).
     func forget(_ url: URL) {
-        made[url.path] = nil
-        states[url.path] = nil
-        if working == url { stale.insert(url.path) }
+        made[url.soundKey] = nil
+        states[url.soundKey] = nil
+        if working == url { stale.insert(url.soundKey) }
     }
 
     /// Speech recognition on this Mac needs macOS 26.
@@ -186,17 +198,17 @@ final class Transcripts: ObservableObject {
         return false
     }
 
-    func transcript(for url: URL) -> Transcript? { made[url.path] ?? load(url) }
+    func transcript(for url: URL) -> Transcript? { made[url.soundKey] ?? load(url) }
 
-    func state(for url: URL) -> State? { made[url.path] != nil ? .ready : states[url.path] }
+    func state(for url: URL) -> State? { made[url.soundKey] != nil ? .ready : states[url.soundKey] }
 
     /// Queues a file. `soon` puts it first (Magic is asking for it now).
     func make(_ url: URL, soon: Bool = false) {
-        guard Self.available, made[url.path] == nil else { return }
-        if working == url, stale.contains(url.path) { states[url.path] = .waiting; return }
+        guard Self.available, made[url.soundKey] == nil else { return }
+        if working == url, stale.contains(url.soundKey) { states[url.soundKey] = .waiting; return }
         if let t = load(url) {
-            made[url.path] = t
-            states[url.path] = .ready
+            made[url.soundKey] = t
+            states[url.soundKey] = .ready
             return
         }
         guard working != url else { return }
@@ -205,7 +217,7 @@ final class Transcripts: ObservableObject {
             queue.remove(at: i)
         }
         if soon { queue.insert(url, at: 0) } else { queue.append(url) }
-        states[url.path] = .waiting
+        states[url.soundKey] = .waiting
         next()
     }
 
@@ -213,14 +225,14 @@ final class Transcripts: ObservableObject {
     func ready(_ url: URL, limit: Double = 90) async -> Transcript? {
         if let t = transcript(for: url) { return t }
         guard Self.available else { return nil }
-        if states[url.path] == .failed { return nil }
+        if states[url.soundKey] == .failed { return nil }
         make(url, soon: true)
         return await withCheckedContinuation { cont in
-            waiters[url.path, default: []].append(cont)
+            waiters[url.soundKey, default: []].append(cont)
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: UInt64(limit * 1e9))
-                if let list = self.waiters[url.path], !list.isEmpty {
-                    self.waiters[url.path] = nil
+                if let list = self.waiters[url.soundKey], !list.isEmpty {
+                    self.waiters[url.soundKey] = nil
                     for c in list { c.resume(returning: nil) }
                 }
             }
@@ -231,8 +243,8 @@ final class Transcripts: ObservableObject {
         guard working == nil, !queue.isEmpty else { return }
         let url = queue.removeFirst()
         working = url
-        states[url.path] = .working
-        let urgent = !(waiters[url.path]?.isEmpty ?? true)
+        states[url.soundKey] = .working
+        let urgent = !(waiters[url.soundKey]?.isEmpty ?? true)
         Task.detached(priority: urgent ? .utility : .background) {
             if !urgent { await PlaybackGate.waitUntilIdle() }
             let heard = await Self.transcribe(url)
@@ -245,30 +257,30 @@ final class Transcripts: ObservableObject {
                 case .unsupported(let name):
                     // Not a transcript in the wrong language: none, and said why.
                     t.unsupportedLanguage = name
-                    t.states[url.path] = .unsupported
-                    for c in t.waiters[url.path] ?? [] { c.resume(returning: nil) }
-                    t.waiters[url.path] = nil
+                    t.states[url.soundKey] = .unsupported
+                    for c in t.waiters[url.soundKey] ?? [] { c.resume(returning: nil) }
+                    t.waiters[url.soundKey] = nil
                     t.next()
                     return
                 case .failed: result = nil
                 }
-                if t.stale.remove(url.path) != nil {
+                if t.stale.remove(url.soundKey) != nil {
                     // Heard from the old file; the new one goes to the back of the line.
-                    if t.states[url.path] == .waiting {
+                    if t.states[url.soundKey] == .waiting {
                         t.queue.append(url)
                         t.next()
                         return
                     }
-                    t.states[url.path] = nil
+                    t.states[url.soundKey] = nil
                 } else if let result {
-                    t.made[url.path] = result
-                    t.states[url.path] = .ready
+                    t.made[url.soundKey] = result
+                    t.states[url.soundKey] = .ready
                     t.save(result, for: url)
                 } else {
-                    t.states[url.path] = .failed
+                    t.states[url.soundKey] = .failed
                 }
-                for c in t.waiters[url.path] ?? [] { c.resume(returning: result) }
-                t.waiters[url.path] = nil
+                for c in t.waiters[url.soundKey] ?? [] { c.resume(returning: result) }
+                t.waiters[url.soundKey] = nil
                 t.next()
             }
         }
@@ -289,7 +301,7 @@ final class Transcripts: ObservableObject {
         guard let data = try? Data(contentsOf: file(for: url)), let t = try? JSONDecoder().decode(Transcript.self, from: data) else { return nil }
         // Heard in another language than the one now set (or the Mac's): heard again.
         if !t.language.isEmpty, let now = currentLanguage, t.language != now { return nil }
-        made[url.path] = t
+        made[url.soundKey] = t
         return t
     }
 
@@ -318,8 +330,10 @@ final class Transcripts: ObservableObject {
 @available(macOS 26, *)
 private enum SpeechReader {
     static func read(_ url: URL, locale: Locale) async throws -> Transcript? {
-        let asset = AVURLAsset(url: url)
-        guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
+        let asset = AVURLAsset(url: URL(fileURLWithPath: url.path))
+        // The one asked for, found as the file's recordings are, then taken from this asset (a reader takes no other's).
+        let wanted = url.recording == 0 ? nil : await MediaStore.probe(asset.url)?.0.recordings.dropFirst(url.recording).first?.track.trackID
+        guard let track = try await asset.loadTracks(withMediaType: .audio).first(where: { url.recording == 0 || $0.trackID == wanted }) else {
             return Transcript(words: [], language: "")
         }
         let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [],

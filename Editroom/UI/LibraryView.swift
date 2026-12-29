@@ -155,7 +155,9 @@ struct LibraryView: View {
                                 }
                             }
                             .frame(width: gridWidth)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            // Never wider than the panel (minWidth 0): the grid's width is set from the panel's, so a
+                            // grid that held the panel open would stop it from getting narrower again.
+                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                         } else {
                             VStack(spacing: 3) {
                                 ForEach(folders, id: \.self) { f in

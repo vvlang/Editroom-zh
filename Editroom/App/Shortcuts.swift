@@ -189,7 +189,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
     /// Shown in a menu (which shows the first of its shortcuts).
     var inMenu: Bool {
         switch self {
-        case .playPause, .stepBack, .stepForward, .previousEdit, .nextEdit, .goToStart, .goToEnd, .loop, .fullScreenViewer,
+        case .playPause, .stepBack, .stepForward, .previousEdit, .nextEdit, .goToStart, .goToEnd, .fullScreenViewer,
              .selectTool, .cutTool: false
         default: true
         }

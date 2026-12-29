@@ -201,7 +201,16 @@ private struct ToolbarDragArea: NSViewRepresentable {
     final class DragView: NSView {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override func mouseDown(with event: NSEvent) {
-            window?.performDrag(with: event)
+            guard event.clickCount == 2, let window, !window.styleMask.contains(.fullScreen) else {
+                window?.performDrag(with: event)
+                return
+            }
+            // A double-click does what the Mac's title bars are set to do (System Settings › Desktop & Dock).
+            switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+            case "None": break
+            case "Minimize": window.miniaturize(nil)
+            default: window.performZoom(nil)
+            }
         }
     }
 }

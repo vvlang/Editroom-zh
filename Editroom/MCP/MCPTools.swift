@@ -425,14 +425,14 @@ enum MCPTools {
             if args["edit"] != nil, p.captions == nil, targets.isEmpty { throw MCPToolError("There are no captions to edit.") }
             // What's said in them, heard first, so the captions are there when this returns.
             for c in p.clips where targets.contains(c.id) {
-                if let id = c.assetID, let url = model.media.soundURL(id) { _ = await Transcripts.shared.ready(url) }
+                if let url = model.media.soundURL(c) { _ = await Transcripts.shared.ready(url) }
             }
             // Captions to fix, found on the captions as they'll be once these clips are captioned and look as asked.
             let restyle = try captionStyleChange(args)
             var after = p
             after.addCaptions(targets)
             if after.captions != nil { restyle(&after.captions!.style) }
-            let shown = CaptionLayout.blocks(after) { model.media.transcript($0.id) }
+            let shown = CaptionLayout.blocks(after) { model.media.transcript($0) }
             var fixes: [(CaptionBlock, String)] = []
             for e in args["edit"] as? [[String: Any]] ?? [] {
                 guard let at = double(e["at"]), let text = e["text"] as? String else {
@@ -1116,7 +1116,7 @@ enum MCPTools {
     /// The caption track and its captions, as set_captions returns them.
     @MainActor private static func captionsJSON(_ p: Project, _ model: EditorModel) -> Any {
         guard let track = p.captions else { return NSNull() }
-        let blocks = CaptionLayout.blocks(p) { model.media.transcript($0.id) }
+        let blocks = CaptionLayout.blocks(p) { model.media.transcript($0) }
         var out = captionStyleJSON(track.style)
         out["hidden"] = track.hidden
         out["clip_ids"] = p.captionedClips.map(\.id.uuidString)

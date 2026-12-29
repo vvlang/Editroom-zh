@@ -23,7 +23,7 @@ struct RenderLayer {
 
     enum Source {
         case track(CMPersistentTrackID, CGImagePropertyOrientation)
-        case image(CIImage)
+        case image(CIImage, fillsCanvas: Bool = false)
         case color(CIColor)
         /// Played backwards: at timeline time t the frame is the one just before file time
         /// `length - clock.source(at: t)`, kept no bigger than `limit` pixels.
@@ -65,15 +65,12 @@ struct RenderLayer {
     let adjust: Data?
     /// A video layer's place in its file, for scrubbing from made-ahead frames (nil: not from them).
     let scrub: ScrubSource?
-    /// True when the fitted source fills the entire canvas with no transparent edges (enables opaque occlusion culling).
-    let fillsCanvas: Bool
     /// MetalFX's spatial scaler produces opaque output; transparent footage uses the ordinary resize.
     let hasAlpha: Bool
 
     init(clip: Clip, source: Source, cube: Data? = nil, color: SourceColor = .standard, plan: TransitionPlan = TransitionPlan(),
-         scrub: ScrubSource? = nil, fillsCanvas: Bool = false, hasAlpha: Bool = false) {
+         scrub: ScrubSource? = nil, hasAlpha: Bool = false) {
         self.scrub = scrub
-        self.fillsCanvas = fillsCanvas
         self.hasAlpha = hasAlpha
         clipID = clip.id
         self.cube = cube
@@ -123,18 +120,22 @@ struct RenderLayer {
         return p * p * (3 - 2 * p)
     }
 
-    /// True when this layer is 100% opaque and covers every pixel of `canvas` at time `t`,
-    /// allowing the compositor to skip decoding and rendering all layers underneath it.
-    func occludesCanvas(at t: Double, opacity: Double) -> Bool {
+    /// Even a one-pixel gap needs the track below it or an opaque background. Compare
+    /// before fitting, since Core Image rounds the transformed extent out to whole pixels.
+    static func fillsCanvas(_ source: CGSize, _ canvas: CGSize) -> Bool {
+        source.width > 0 && source.height > 0 && source.width * canvas.height == source.height * canvas.width
+    }
+
+    /// Whether an opaque, full-frame picture still covers the canvas after effects.
+    func preservesCoverage(at t: Double, opacity: Double) -> Bool {
         // A blend mode shows what's under it, so that's still drawn.
-        guard fillsCanvas, opacity >= 0.999, mask == nil, greenScreen == nil, dropShadow == nil, wipe(at: t) == nil,
+        guard opacity >= 0.999, mask == nil, greenScreen == nil, dropShadow == nil, wipe(at: t) == nil,
               (blend?.mode ?? .normal) == .normal else {
             return false
         }
         if let tf = transform?.at(t - fadeStart) {
-            guard tf.scale >= 1 - 1e-4 else { return false }
             let margin = (tf.scale - 1) / 2
-            guard abs(tf.x) <= margin + 1e-4, abs(tf.y) <= margin + 1e-4 else { return false }
+            guard abs(tf.x) <= margin, abs(tf.y) <= margin else { return false }
         }
         return true
     }
@@ -321,8 +322,6 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
         return last
     }
 
-    /// The frame at timeline time `t`: every layer showing then, bottom first. `picture` gives a video
-    /// layer's own frame, as it comes from the file (the player's decoded frame, or a scrub frame).
     /// A layer's picture on what's under it: over it, or blended with it by its blend mode (its opacity is in its
     /// alpha already, so a half-opaque blend is half the way from what's under it to the blend, as Photoshop's).
     static func place(_ image: CIImage, over base: CIImage, _ blend: ClipBlend?) -> CIImage {
@@ -330,33 +329,23 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
         return image.applyingFilter(filter, parameters: [kCIInputBackgroundImageKey: base])
     }
 
+    /// Compose the visible layers at `t`. `picture` supplies each video's decoded or cached frame.
     static func compose(_ instruction: TimelineInstruction, at t: Double, output: CGSize,
                         picture: (Int, RenderLayer) -> CIImage?) -> CIImage {
         let size = instruction.canvas
         let frame = CGRect(origin: .zero, size: size)
 
-        // Collect active layers and cull everything beneath the topmost full-frame opaque layer so covered
-        // B-roll or lower tracks never waste decode/scale/grade GPU work.
-        var active: [(index: Int, layer: RenderLayer, opacity: Double)] = []
-        for (index, layer) in instruction.layers.enumerated() where t >= layer.start && t < layer.end {
+        // Work down to the first opaque picture that actually covers the canvas. A decoded
+        // or cached frame can differ in size from the asset's metadata. Skipping the base
+        // when a row is exposed leaves old pixels in recycled playback and export buffers.
+        var overlays: [(image: CIImage, blend: ClipBlend?)] = []
+        var base: CIImage?
+        for index in instruction.layers.indices.reversed() {
+            let layer = instruction.layers[index]
+            guard t >= layer.start && t < layer.end else { continue }
             let opacity = layer.opacity(at: t)
             if opacity <= 0.001 { continue }
-            active.append((index, layer, opacity))
-        }
-        var startAt = 0
-        for i in stride(from: active.count - 1, through: 0, by: -1) {
-            let item = active[i]
-            if item.layer.occludesCanvas(at: t, opacity: item.opacity) {
-                startAt = i
-                break
-            }
-        }
-
-        var out: CIImage?
-        for i in startAt..<active.count {
-            let index = active[i].index
-            let layer = active[i].layer
-            let opacity = active[i].opacity
+            let fillsCanvas: Bool
             var image: CIImage
             switch layer.source {
             case .track(_, let orientation), .reversed(_, let orientation, _, _, _), .decoded(_, let orientation, _, _):
@@ -364,6 +353,7 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 if orientation != .up { src = src.oriented(orientation) }
                 let e = src.extent
                 guard e.width > 0, e.height > 0 else { continue }
+                fillsCanvas = !layer.hasAlpha && RenderLayer.fillsCanvas(e.size, size)
                 let s = min(size.width / e.width, size.height / e.height)
                 if instruction.upscale, !layer.hasAlpha, s > 1.01,
                    let up = Upscaler.shared.upscale(src.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY)),
@@ -381,9 +371,11 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 image = layer.color.toRec709(image, camera: layer.camera)
                 // HDR: HDR clips are HLG (PQ arrives as HLG); SDR and Log (Rec.709 by now) go in at standard white.
                 if instruction.hdr { image = image.matchedToWorkingSpace(from: layer.color.isHDR ? hlg : rec709) ?? image }
-            case .image(let img):
+            case .image(let img, let fills):
                 image = img
+                fillsCanvas = fills
             case .color(let color):
+                fillsCanvas = color.alpha == 1
                 // HDR: a solid's colour is SDR (sRGB), at standard white at most.
                 let c = instruction.hdr ? CIColor(red: color.red, green: color.green, blue: color.blue, alpha: color.alpha, colorSpace: sRGB) ?? color : color
                 image = CIImage(color: c).cropped(to: frame)
@@ -438,15 +430,16 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                     "inputAVector": CIVector(x: 0, y: 0, z: 0, w: opacity),
                 ])
             }
-            if let base = out {
-                out = Self.place(image, over: base, layer.blend)
-            } else if layer.occludesCanvas(at: t, opacity: opacity) {
-                out = image
-            } else {
-                out = Self.place(image, over: CIImage(color: .black).cropped(to: frame), layer.blend)
+            if fillsCanvas, layer.preservesCoverage(at: t, opacity: opacity), image.extent.contains(frame) {
+                base = image
+                break
             }
+            overlays.append((image, layer.blend))
         }
-        var composed = out ?? CIImage(color: .black).cropped(to: frame)
+        var composed = base ?? CIImage(color: .black).cropped(to: frame)
+        for overlay in overlays.reversed() {
+            composed = Self.place(overlay.image, over: composed, overlay.blend)
+        }
         if instruction.offset != .zero || output != size {
             composed = composed.transformed(by: CGAffineTransform(translationX: -instruction.offset.x, y: -instruction.offset.y))
         }

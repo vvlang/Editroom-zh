@@ -382,72 +382,158 @@ struct TransportBar: View {
     @ObservedObject private var themes = ThemeStore.shared
     let meters: MeterState
     @Binding var zoom: Double?
-    /// Narrower, the Video Scopes button would run into the playback buttons (it's in the View menu too).
-    @State private var roomy = true
+    /// How wide the bar and the parts of it whose text changes are, for what fits.
+    @State private var width: CGFloat = 1000
+    @State private var timeWidth: CGFloat = 140
+    @State private var totalWidth: CGFloat = 100
+    @State private var zoomWidth: CGFloat = 50
 
     private static let zooms: [(String, Double?)] = [("适合", nil), ("25%", 0.25), ("50%", 0.5), ("100%", 1), ("200%", 2)]
 
     var body: some View {
         let fps = model.project.fps
-        ZStack {
-            HStack(alignment: .center, spacing: 10) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    LiveTimecodeField(clock: clock, fps: fps) { model.seek(to: $0) }
-                    Text("/ " + Timecode.string(model.project.duration, fps: fps))
-                        .font(Theme.mono(11.5, .regular))
-                        .foregroundStyle(Theme.textFaint)
+        let hidden = TransportFit.hidden(width: width - 32, time: timeWidth, total: totalWidth, zoom: zoomWidth, scopes: !model.viewerOnly,
+                                         speed: model.playbackSpeed != 1)
+        let total = Text("/ " + Timecode.string(model.project.duration, fps: fps))
+            .font(Theme.mono(11.5, .regular))
+            .foregroundStyle(Theme.textFaint)
+        TransportLayout(gap: TransportFit.gap) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                LiveTimecodeField(clock: clock, fps: fps) { model.seek(to: $0) }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { timeWidth = $0 }
+                if !hidden.contains(.total) { total.fixedSize() }
+            }
+            // Measured whether it shows or not, to know when it fits again.
+            .background { total.fixedSize().hidden().accessibilityHidden(true).onGeometryChange(for: CGFloat.self) { $0.size.width } action: { totalWidth = $0 } }
+            HStack(alignment: .center, spacing: 4) {
+                if !hidden.contains(.edits) {
+                    IconButton(symbol: "backward.end.fill", size: 32, help: "上一个编辑点 (↑ 或 ⇧←)") { model.jumpToEdit(forward: false) }
                 }
-                Spacer()
-                IconButton(symbol: "repeat", active: model.loop, size: 28, help: "循环播放 (L)") { model.loop.toggle() }
-                if roomy && !model.viewerOnly {
+                if !hidden.contains(.frames) {
+                    IconButton(symbol: "backward.frame.fill", size: 32, help: "后退一帧 (←)") { model.step(frames: -1) }
+                }
+                PlayButton(playing: model.isPlaying) { model.togglePlay() }
+                    .padding(.horizontal, 10)
+                if !hidden.contains(.frames) {
+                    IconButton(symbol: "forward.frame.fill", size: 32, help: "前进一帧 (→)") { model.step(frames: 1) }
+                }
+                if !hidden.contains(.edits) {
+                    IconButton(symbol: "forward.end.fill", size: 32, help: "下一个编辑点 (↓ 或 ⇧→)") { model.jumpToEdit(forward: true) }
+                }
+            }
+            HStack(alignment: .center, spacing: 10) {
+                // Only at another speed than normal, so it isn't forgotten.
+                if model.playbackSpeed != 1, !hidden.contains(.speed) {
+                    Button { model.setPlaybackSpeed(1) } label: {
+                        Text(EditorModel.speedLabel(model.playbackSpeed))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Theme.text)
+                            .frame(width: TransportFit.speedWidth, height: 24)
+                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.field))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("播放速度：点击恢复正常速度")
+                }
+                if !hidden.contains(.loop) {
+                    IconButton(symbol: "repeat", active: model.loop, size: 28, help: "循环播放 (L)") { model.loop.toggle() }
+                }
+                if !hidden.contains(.scopes) && !model.viewerOnly {
                     IconButton(symbol: "scopes", active: model.showScopes, size: 28, help: "视频示波器") { model.showScopes.toggle() }
                 }
-                // Output level, left and right.
-                HStack(spacing: 2) {
-                    LevelMeter(meters: meters, side: .left).frame(width: 4)
-                    LevelMeter(meters: meters, side: .right).frame(width: 4)
-                }
-                .frame(height: 24)
-                .padding(.horizontal, 4)
-                .help("左右声道输出电平")
-                Menu {
-                    ForEach(Self.zooms, id: \.0) { item in
-                        Button(item.0) { zoom = item.1 }
+                if !hidden.contains(.meters) {
+                    // Output level, left and right.
+                    HStack(spacing: 2) {
+                        LevelMeter(meters: meters, side: .left).frame(width: 4)
+                        LevelMeter(meters: meters, side: .right).frame(width: 4)
                     }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(Self.zooms.first { $0.1 == zoom }?.0 ?? "适合")
-                            .font(.system(size: 11.5, weight: .medium))
-                        Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .bold))
-                    }
-                    .foregroundStyle(Theme.textDim)
-                    .padding(.horizontal, 8)
                     .frame(height: 24)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.field))
-                    .contentShape(Rectangle())
+                    .padding(.horizontal, 4)
+                    .help("左右声道输出电平")
                 }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("检视器缩放")
+                if !hidden.contains(.zoom) {
+                    Menu {
+                        ForEach(Self.zooms, id: \.0) { item in
+                            Button(item.0) { zoom = item.1 }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(Self.zooms.first { $0.1 == zoom }?.0 ?? "适合")
+                                .font(.system(size: 11.5, weight: .medium))
+                            Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .bold))
+                        }
+                        .foregroundStyle(Theme.textDim)
+                        .padding(.horizontal, 8)
+                        .frame(height: 24)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.field))
+                        .contentShape(Rectangle())
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("检视器缩放")
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { zoomWidth = $0 }
+                }
                 IconButton(symbol: model.viewerOnly ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                            size: 28, help: model.viewerOnly ? "退出全屏 (F 或 Esc)" : "全屏检视器 (F)") {
                     model.toggleViewerFullScreen()
                 }
             }
-            HStack(alignment: .center, spacing: 4) {
-                IconButton(symbol: "backward.end.fill", size: 32, help: "上一个编辑点 (↑ 或 ⇧←)") { model.jumpToEdit(forward: false) }
-                IconButton(symbol: "backward.frame.fill", size: 32, help: "后退一帧 (←)") { model.step(frames: -1) }
-                PlayButton(playing: model.isPlaying) { model.togglePlay() }
-                    .padding(.horizontal, 10)
-                IconButton(symbol: "forward.frame.fill", size: 32, help: "前进一帧 (→)") { model.step(frames: 1) }
-                IconButton(symbol: "forward.end.fill", size: 32, help: "下一个编辑点 (↓ 或 ⇧→)") { model.jumpToEdit(forward: true) }
-            }
         }
         .padding(.horizontal, 16)
         .frame(height: 76)
-        .onGeometryChange(for: Bool.self) { $0.size.width >= 620 } action: { roomy = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+}
+
+/// What the playback bar leaves out when it's narrow, so nothing runs into anything else. The time, Play and Full Screen
+/// always stay; everything that goes is on a key or in the View menu too, apart from the meters, the total and the zoom.
+enum TransportFit {
+    enum Part: CaseIterable { case total, scopes, meters, edits, loop, zoom, frames, speed }
+    /// The least space between the three groups.
+    static let gap: CGFloat = 12
+    static let speedWidth: CGFloat = 44
+
+    /// The first to go is the first in `Part`, and each only when what's left still doesn't fit.
+    static func hidden(width: CGFloat, time: CGFloat, total: CGFloat, zoom: CGFloat, scopes: Bool, speed: Bool = false) -> Set<Part> {
+        var out: Set<Part> = scopes ? [] : [.scopes]
+        if !speed { out.insert(.speed) }
+        for part in Part.allCases {
+            if needed(without: out, time: time, total: total, zoom: zoom) <= width { break }
+            out.insert(part)
+        }
+        return out
+    }
+
+    static func needed(without out: Set<Part>, time: CGFloat, total: CGFloat, zoom: CGFloat) -> CGFloat {
+        let left = time + (out.contains(.total) ? 0 : 10 + total)
+        let middle: CGFloat = 66 + (out.contains(.frames) ? 0 : 72) + (out.contains(.edits) ? 0 : 72)
+        let right: CGFloat = 28 + (out.contains(.loop) ? 0 : 38) + (out.contains(.scopes) ? 0 : 38)
+            + (out.contains(.meters) ? 0 : 28) + (out.contains(.zoom) ? 0 : 10 + zoom)
+            + (out.contains(.speed) ? 0 : 10 + speedWidth)
+        return left + middle + right + gap * 2
+    }
+}
+
+/// The time on the left, the tools on the right, and the playback buttons in the middle of the bar, moved over only as far
+/// as they must be to stay clear of the other two.
+private struct TransportLayout: Layout {
+    let gap: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        return CGSize(width: proposal.replacingUnspecifiedDimensions(by: CGSize(width: sizes.reduce(0) { $0 + $1.width }, height: 0)).width,
+                      height: sizes.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in b: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 3 else { return }
+        let w = subviews.map { $0.sizeThatFits(.unspecified).width }
+        let x = max(b.minX + w[0] + gap, min(b.midX - w[1] / 2, b.maxX - w[2] - gap - w[1]))
+        subviews[0].place(at: CGPoint(x: b.minX, y: b.midY), anchor: .leading, proposal: .unspecified)
+        subviews[1].place(at: CGPoint(x: x, y: b.midY), anchor: .leading, proposal: .unspecified)
+        subviews[2].place(at: CGPoint(x: b.maxX, y: b.midY), anchor: .trailing, proposal: .unspecified)
     }
 }
 

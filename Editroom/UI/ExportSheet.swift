@@ -295,6 +295,9 @@ struct ExportSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 xmlSummaryLine("film", "\(p.videoTracks.count) 条视频轨道 · \(vClips) 个片段")
                 xmlSummaryLine("waveform", "\(p.audioTracks.count) 条音频轨道 · \(aClips) 个片段")
+                if p.clips.contains(where: { $0.recording != nil }) {
+                    xmlSummaryLine("exclamationmark.triangle", "音轨选择不会随 XML 导出，请在目标软件中重新选择")
+                }
                 xmlSummaryLine("slider.horizontal.3", "剪辑点、变换、速度、叠化、音频电平\(markers > 0 ? "、\(markers) 个标记" : "")")
             }
             Spacer(minLength: 0)
