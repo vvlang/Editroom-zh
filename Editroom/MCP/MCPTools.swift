@@ -202,10 +202,10 @@ enum MCPTools {
             let urls = paths.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
             let missing = urls.filter { !FileManager.default.fileExists(atPath: $0.path) }
             guard missing.isEmpty else { throw MCPToolError("No file at " + missing.map(\.path).joined(separator: ", ")) }
-            let assets: [MediaAsset] = await withCheckedContinuation { cont in
-                model.importFiles(urls, offerMatch: false) { cont.resume(returning: $0) }
+            let (assets, failed): ([MediaAsset], Int) = await withCheckedContinuation { cont in
+                model.importMedia(urls, offerMatch: false) { cont.resume(returning: ($0, $1)) }
             }
-            return json(["imported": assets.map(assetJSON), "failed": urls.count - assets.count])
+            return json(["imported": assets.map(assetJSON), "failed": failed])
 
         case "download_media":
             guard let link = args["url"] as? String, let url = URL(string: link.trimmingCharacters(in: .whitespaces)) else {
@@ -957,6 +957,7 @@ enum MCPTools {
         if a.kind != .image { d["duration"] = round3(a.duration) }
         if a.kind != .audio { d["width"] = a.width; d["height"] = a.height }
         if a.kind == .video { d["fps"] = round3(a.fps); d["has_audio"] = a.hasAudio }
+        if a.needsConversion == true { d["needs_conversion"] = true }
         return d
     }
 

@@ -1132,7 +1132,9 @@ final class EditorModel: ObservableObject {
 
     func setNeedsRebuild() {
         if isBackground { rebuildOnWake = true; return }
-        guard !rebuildPending, !rebuildSuspended else { return }
+        guard !rebuildSuspended else { return }
+        prepareTimelineMedia()
+        guard !rebuildPending else { return }
         rebuildPending = true
         let wait = max(0, 0.03 - (CACurrentMediaTime() - lastRebuild))
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
@@ -1655,6 +1657,64 @@ final class EditorModel: ObservableObject {
 
     // MARK: Import
 
+    /// Timeline changes from drops, paste, undo and MCP all request a rebuild.
+    /// Process one original at a time. Re-read the edit between files so removed clips never start.
+    private var converting: UUID?
+    private(set) var conversionFailures = Set<UUID>()
+
+    private func prepareTimelineMedia() {
+        guard converting == nil, !media.deferred.isEmpty else { return }
+        if !conversionFailures.isEmpty {
+            conversionFailures.formIntersection(project.clips.compactMap(\.assetID))
+        }
+        guard let id = project.clips.lazy.compactMap(\.assetID).first(where: {
+            self.media.deferred.contains($0) && !self.media.opening.contains($0) && !self.conversionFailures.contains($0)
+        }), let asset = project.asset(id), asset.needsConversion == true else { return }
+        converting = id
+        importCount += 1
+        let generation = projectsLoaded
+        Task {
+            defer {
+                converting = nil
+                importCount -= 1
+                setNeedsRebuild()
+            }
+            guard projectsLoaded == generation, project.clips.contains(where: { $0.assetID == id }) else { return }
+            let ready = await media.prepareForPlayback(asset) {
+                projectsLoaded == generation && project.asset(id)?.path == asset.path
+            }
+            guard projectsLoaded == generation, let i = project.assets.firstIndex(where: { $0.id == id }),
+                  project.assets[i].path == asset.path, project.assets[i].needsConversion == true else { return }
+            guard var ready else {
+                guard project.clips.contains(where: { $0.assetID == id }) else { return }
+                conversionFailures.insert(id)
+                importError = "无法转换“\(asset.name)”以供播放。请检查原文件与可用磁盘空间，然后移除该片段并重新添加。"
+                return
+            }
+            ready.name = project.assets[i].name
+            ready.bookmark = project.assets[i].bookmark
+            ready.relativePath = project.assets[i].relativePath
+            project.assets[i] = ready
+            project.fitClips(toMedia: [id])
+        }
+    }
+
+    private func restoreMedia(_ assets: [MediaAsset]) async {
+        let generation = projectsLoaded
+        let restored = await media.restore(assets)
+        guard generation == projectsLoaded else { return }
+        for i in project.assets.indices {
+            let current = project.assets[i]
+            guard var asset = restored[current.id], asset.path == current.path else { continue }
+            asset.name = current.name
+            asset.bookmark = current.bookmark
+            asset.relativePath = current.relativePath
+            project.assets[i] = asset
+        }
+        objectWillChange.send()
+        setNeedsRebuild()
+    }
+
     static var importTypes: [UTType] { MediaFolder.types }
 
     func showImportPanel() {
@@ -1671,7 +1731,12 @@ final class EditorModel: ObservableObject {
     /// A folder brings in everything in it (and in the folders inside it) and stays linked to it: the Media
     /// panel shows it as a folder, and files added to it later come in too.
     func importFiles(_ urls: [URL], offerMatch offer: Bool = true, then completion: (([MediaAsset]) -> Void)? = nil) {
-        guard !urls.isEmpty else { return }
+        importMedia(urls, offerMatch: offer) { assets, _ in completion?(assets) }
+    }
+
+    /// Report failures per file, since a single folder can yield many library assets.
+    func importMedia(_ urls: [URL], offerMatch offer: Bool, completion: @escaping ([MediaAsset], Int) -> Void) {
+        guard !urls.isEmpty else { return completion([], 0) }
         importCount += 1
         Task {
             var files: [String] = []
@@ -1691,33 +1756,50 @@ final class EditorModel: ObservableObject {
                     files.append(path)
                 }
             }
+            let known = Dictionary(project.assets.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+            // Reserve the entire scan so a folder refresh can't start a second import midway.
+            var seen = Set<String>()
+            files = files.filter { seen.insert($0).inserted && (known[$0] != nil || pendingImports.insert($0).inserted) }
             importCount += files.count
             importCount -= 1
             var imported: [MediaAsset] = []
             var failed: [String] = []
             var returned = Set<UUID>()
-            for path in files {
-                defer { importCount -= 1 }
-                if let existing = project.assets.first(where: { $0.path == path }) {
-                    // Already in the library: if it went missing (or its file was replaced) and the file is
-                    // there now, it's opened again.
-                    returned.insert(existing.id)
-                    imported.append(existing)
-                    continue
+            // Probe a few headers at once, publishing in Finder order. Bound the number of
+            // simultaneous disk reads and ffmpeg processes even for a full camera drive.
+            // Internal files may require a full transcode. Keep those imports serial even in a mixed drop.
+            var remaining = files[...]
+            while !remaining.isEmpty {
+                let external = remaining.prefix(4).prefix { !MediaStore.isInternalSource(URL(fileURLWithPath: $0)) }
+                let batch = external.isEmpty ? remaining.prefix(1) : external
+                remaining = remaining.dropFirst(batch.count)
+                var jobs: [String: Task<MediaAsset?, Never>] = [:]
+                for path in batch where known[path] == nil {
+                    jobs[path] = Task { await media.importFile(URL(fileURLWithPath: path)) }
                 }
-                guard !pendingImports.contains(path) else { continue }
-                pendingImports.insert(path)
-                defer { pendingImports.remove(path) }
-                if var asset = await media.importFile(URL(fileURLWithPath: path)) {
-                    asset.bookmark = Bookmark.make(path)
-                    project.assets.append(asset)
+                var added: [MediaAsset] = []
+                for path in batch {
+                    if let existing = known[path] {
+                        returned.insert(existing.id)
+                        imported.append(existing)
+                        continue
+                    }
+                    guard let job = jobs[path] else { continue }
+                    if var asset = await job.value {
+                        asset.bookmark = Bookmark.make(path)
+                        added.append(asset)
+                        imported.append(asset)
+                    } else {
+                        unreadable.insert(path)
+                        failed.append(URL(fileURLWithPath: path).lastPathComponent)
+                    }
+                }
+                pendingImports.subtract(jobs.keys)
+                importCount -= batch.count
+                if !added.isEmpty {
+                    project.assets.append(contentsOf: added)
                     isDirty = true
-                    imported.append(asset)
-                    if offer { offerMatch(asset) }
-                } else {
-                    // Not tried again when its folder is next looked at.
-                    unreadable.insert(path)
-                    failed.append(URL(fileURLWithPath: path).lastPathComponent)
+                    if offer, let video = added.first(where: { $0.kind == .video }) { offerMatch(video) }
                 }
             }
             if !returned.isEmpty {
@@ -1739,7 +1821,7 @@ final class EditorModel: ObservableObject {
             // Brought in by hand (not by an agent, or found in a linked folder): shown where it sits in Media,
             // picked and scrolled to, so it's clear what came in.
             if offer { showImported(imported, folders: linked, opened: opened) }
-            completion?(imported)
+            completion(imported, failed.count)
         }
     }
 
@@ -3081,11 +3163,7 @@ final class EditorModel: ObservableObject {
         if let end = copies.map(\.end).max() { seek(to: end) }
         if !added.isEmpty {
             media.expect(added)
-            Task {
-                _ = await media.restore(added)
-                objectWillChange.send()
-                setNeedsRebuild()
-            }
+            Task { await restoreMedia(added) }
         }
     }
 
@@ -3469,7 +3547,7 @@ final class EditorModel: ObservableObject {
     /// Waits until the project just opened has its media ready to edit, up to `seconds`. False if it's still going.
     func finishedLoading(within seconds: Double) async -> Bool {
         let start = Date()
-        while needsRestore || loadsUnderWay > 0 {
+        while needsRestore || loadsUnderWay > 0 || converting != nil {
             guard Date().timeIntervalSince(start) < seconds else { return false }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
@@ -3480,6 +3558,7 @@ final class EditorModel: ObservableObject {
         // Something's open now: what was open last time isn't reopened over it.
         needsRestore = false
         projectsLoaded += 1
+        conversionFailures.removeAll()
         if isPlaying { pause() }
         setPlaybackSpeed(1)
         commitLive()
@@ -3512,12 +3591,7 @@ final class EditorModel: ObservableObject {
         setNeedsRebuild()
         loadsUnderWay += 1
         Task {
-            let reconverted = await media.restore(p.assets)
-            for i in self.project.assets.indices {
-                if let path = reconverted[self.project.assets[i].id] { self.project.assets[i].playablePath = path }
-            }
-            self.objectWillChange.send()
-            self.setNeedsRebuild()
+            await restoreMedia(p.assets)
             await self.syncFolders()
             self.loadsUnderWay -= 1
             // Copies held for an unsaved project that's been left behind.
@@ -3637,6 +3711,8 @@ final class EditorModel: ObservableObject {
             reloaded.insert(old.id)
             var a = project.assets[i]
             a.playablePath = fresh.playablePath
+            a.needsConversion = fresh.needsConversion
+            conversionFailures.remove(a.id)
             a.duration = fresh.duration
             a.width = fresh.width
             a.height = fresh.height

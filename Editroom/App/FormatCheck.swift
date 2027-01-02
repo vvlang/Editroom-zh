@@ -27,7 +27,10 @@ enum FormatCheck {
             // system can hand frames over differently here than for a clip on its own.
             let mixedMedia = MediaStore()
             var p = Project()
-            for f in files { if let a = await mixedMedia.importFile(f) { p.assets.append(a) } }
+            for f in files {
+                if let indexed = await mixedMedia.importFile(f), indexed.kind == .video,
+                   let a = await mixedMedia.prepareForPlayback(indexed) { p.assets.append(a) }
+            }
             var t = 0.0
             for a in p.assets where a.kind == .video {
                 p.clips.append(Clip(trackID: p.videoTracks[0].id, kind: .video, assetID: a.id, start: t, duration: min(a.duration, 2)))
@@ -62,9 +65,22 @@ enum FormatCheck {
     @discardableResult
     static func check(_ file: URL, out: URL) async -> MediaAsset? {
         let name = file.lastPathComponent
-        let media = MediaStore()
+        let model = EditorModel()
+        let media = model.media
         let t0 = Date()
-        guard let a = await media.importFile(file) else { log("FORMAT \(name): IMPORT FAILED"); return nil }
+        let imported: [MediaAsset] = await withCheckedContinuation { c in
+            model.importFiles([file], offerMatch: false) { c.resume(returning: $0) }
+        }
+        guard let indexed = imported.first else { log("FORMAT \(name): IMPORT FAILED"); return nil }
+        if indexed.needsConversion == true {
+            guard indexed.playablePath == nil, !media.looksOffline(indexed), media.runtimes[indexed.id] == nil else {
+                log("FORMAT \(name): DEFERRED IMPORT FAILED")
+                return nil
+            }
+            model.addAtPlayhead(.asset(indexed.id))
+        }
+        guard await model.finishedLoading(within: 120), let a = model.project.asset(indexed.id),
+              a.needsConversion != true else { log("FORMAT \(name): PLAYBACK PREPARATION FAILED"); return nil }
         let rt = media.runtimes[a.id]
         let audioDesc: String = {
             guard let t = rt?.audioTrack, let fd = t.formatDescriptions.first,

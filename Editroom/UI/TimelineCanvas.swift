@@ -2021,6 +2021,9 @@ final class TimelineCanvas: NSView {
             }
             // Files from Finder being dropped have no library item yet: their outline shows the file's name, not "Missing".
             var label: String = {
+                if let asset, asset.needsConversion == true, !offline {
+                    return model.conversionFailures.contains(asset.id) ? "转换失败 · \(asset.name)" : "正在转换… \(asset.name)"
+                }
                 if c.assetID == nil && c.kind.usesSource && ghostIDs.contains(c.id) { return fileGhostLabel ?? "" }
                 switch c.kind {
                 case .text:

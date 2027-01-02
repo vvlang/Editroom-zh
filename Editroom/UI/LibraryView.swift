@@ -310,15 +310,18 @@ private struct MediaThumb: View {
     var compact = false
     @State private var scrub: CGFloat?
     @State private var frame: CGImage?
+    @State private var visible = false
+    @State private var poster: NSImage?
 
     var body: some View {
+        let request = visible && !offline ? media.posterRequest(asset) : nil
         GeometryReader { g in
             ZStack(alignment: .topLeading) {
                 Color.black.opacity(0.5)
                 if let frame, scrub != nil {
                     Image(decorative: frame, scale: 1).resizable().aspectRatio(contentMode: .fill)
                         .frame(width: g.size.width, height: g.size.height).clipped()
-                } else if let poster = media.posters[asset.id] {
+                } else if let poster = media.posters[asset.id] ?? poster {
                     Image(nsImage: poster).resizable().aspectRatio(contentMode: .fill)
                         .frame(width: g.size.width, height: g.size.height).clipped()
                 } else {
@@ -354,6 +357,7 @@ private struct MediaThumb: View {
                     preview.endHover(owner: hoverOwner)
                 }
             }
+            .help(asset.needsConversion == true && !offline ? "添加到时间线时自动转换" : asset.name)
             .onDisappear {
                 if scrub != nil {
                     scrub = nil
@@ -361,6 +365,20 @@ private struct MediaThumb: View {
                     preview.endHover(owner: hoverOwner)
                 }
             }
+        }
+        // The list lays out every row and the grid preloads neighbors. Only request a
+        // poster when the picture itself intersects the scroll view's viewport.
+        .onGeometryChange(for: Bool.self) { geometry in
+            guard let viewport = geometry.bounds(of: .scrollView) else { return false }
+            return !viewport.intersection(CGRect(origin: .zero, size: geometry.size)).isEmpty
+        } action: { visible = $0 }
+        .task(id: request) {
+            poster = nil
+            guard let request else { return }
+            // Let a fast scroll pass without starting decoders for every file along the way.
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            let image = await media.loadPoster(request, duration: asset.duration)
+            if !Task.isCancelled { poster = image }
         }
     }
 }

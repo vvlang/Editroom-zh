@@ -182,7 +182,27 @@ final class MediaStore: ObservableObject {
 
     // MARK: Import
 
-    /// Probes a file and returns a library asset, converting through ffmpeg when AVFoundation can't read it.
+    /// Online originals that still need a playable copy. These have metadata but no runtime yet.
+    private(set) var deferred = Set<UUID>()
+
+    private func rememberOriginal(_ asset: MediaAsset) {
+        guard let stamp = FileStamp(asset.path) else {
+            deferred.remove(asset.id)
+            stamps[asset.id] = nil
+            return
+        }
+        stamps[asset.id] = stamp
+        deferred.insert(asset.id)
+    }
+
+    /// "Local" alone also includes USB disks. Only a confirmed internal volume may
+    /// trigger automatic conversion. Follow symlinks to the actual footage.
+    nonisolated static func isInternalSource(_ url: URL) -> Bool {
+        let volume = try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.volumeIsLocalKey, .volumeIsInternalKey])
+        return volume?.volumeIsLocal == true && volume?.volumeIsInternal == true
+    }
+
+    /// Prepare internal footage during import. Keep external originals linked until timeline use.
     /// Pass `replacing` to point an existing library item at a new file: it keeps its identity and
     /// name, so every clip made from it follows. The new file must be the same kind of media.
     func importFile(_ url: URL, replacing old: MediaAsset? = nil) async -> MediaAsset? {
@@ -197,21 +217,33 @@ final class MediaStore: ObservableObject {
             guard w > 0, h > 0 else { return nil }
             if let old, old.kind != .image { return nil }
             let asset = MediaAsset(id: id, path: url.path, name: name, kind: .image, duration: 0, width: w, height: h, fps: 0, hasAudio: false)
-            forget(id)
+            if old != nil { forget(id) }
             loadStill(asset)
             return asset
         }
 
-        var playable: String?
         var probed = await Self.probe(url)
-        if probed == nil, let converted = await FFmpeg.makePlayable(url) {
+        var playablePath: String?
+        if probed == nil, Self.isInternalSource(url) {
+            guard let converted = await FFmpeg.makePlayable(url) else { return nil }
             probed = await Self.probe(converted)
-            playable = converted.path
+            guard probed != nil else { return nil }
+            playablePath = converted.path
         }
-        guard let (rt, info) = probed else { return nil }
+        guard let (rt, info) = probed else {
+            guard let info = await FFmpeg.metadata(url) else { return nil }
+            let kind: MediaKind = info.width > 0 ? .video : .audio
+            if let old, old.kind != kind { return nil }
+            let asset = MediaAsset(id: id, path: url.path, needsConversion: true, name: name, kind: kind,
+                                   duration: info.duration, width: info.width, height: info.height,
+                                   fps: info.fps, hasAudio: info.hasAudio)
+            if old != nil { forget(id) }
+            rememberOriginal(asset)
+            return asset
+        }
         if let old, old.kind != (rt.videoTrack != nil ? .video : .audio) { return nil }
-        forget(id)
-        let asset = MediaAsset(id: id, path: url.path, playablePath: playable, name: name,
+        if old != nil { forget(id) }
+        let asset = MediaAsset(id: id, path: url.path, playablePath: playablePath, name: name,
                                kind: rt.videoTrack != nil ? .video : .audio,
                                duration: info.duration, width: info.width, height: info.height,
                                fps: info.fps, hasAudio: rt.audioTrack != nil)
@@ -219,9 +251,28 @@ final class MediaStore: ObservableObject {
         return asset
     }
 
-    /// Re-attaches runtimes for assets coming from a saved project. When a converted copy has gone
-    /// but its original is still there, the original is converted again; the new copies' paths are
-    /// returned by asset id so the project can be updated.
+    /// Recheck the original after the asynchronous conversion so a
+    /// relink or replacement during a long transcode cannot attach the wrong footage.
+    func prepareForPlayback(_ asset: MediaAsset, stillCurrent: () -> Bool = { true }) async -> MediaAsset? {
+        guard asset.needsConversion == true else { return asset }
+        guard let stamp = stamps[asset.id],
+              let url = await FFmpeg.makePlayable(URL(fileURLWithPath: asset.path)),
+              let (rt, info) = await Self.probe(url),
+              (rt.videoTrack != nil) == (asset.kind == .video),
+              stillCurrent(), deferred.contains(asset.id), stamps[asset.id] == stamp, FileStamp(asset.path) == stamp else { return nil }
+        var ready = asset
+        ready.playablePath = url.path
+        ready.needsConversion = nil
+        ready.duration = info.duration
+        ready.width = info.width
+        ready.height = info.height
+        ready.fps = info.fps
+        ready.hasAudio = rt.audioTrack != nil
+        adopt(rt, for: ready)
+        notifyVisual()
+        return ready
+    }
+
     /// Files a project just opened is still loading: not drawn as missing until they turn out to be.
     private(set) var opening = Set<UUID>()
 
@@ -241,54 +292,71 @@ final class MediaStore: ObservableObject {
         notifyVisual()
     }
 
-    func restore(_ assets: [MediaAsset]) async -> [UUID: String] {
-        var reconverted: [UUID: String] = [:]
+    /// Restore saved metadata first, including missing copies from older projects.
+    func restore(_ assets: [MediaAsset]) async -> [UUID: MediaAsset] {
+        var replacements: [UUID: MediaAsset] = [:]
         expect(assets)
         var pending: [MediaAsset] = []
-        for a in assets where runtimes[a.id] == nil {
-            if a.kind == .image { loadStill(a) } else { pending.append(a) }
+        var reopen: [MediaAsset] = []
+        for a in assets {
+            if a.needsConversion == true {
+                if runtimes[a.id] != nil { forget(a.id) }
+                reopen.append(a)
+            } else if runtimes[a.id] == nil {
+                deferred.remove(a.id)
+                if a.kind == .image { loadStill(a) } else { pending.append(a) }
+            }
         }
-        guard !pending.isEmpty else { return reconverted }
         // Probe media concurrently (bounded to 4 in flight) so large projects open much faster without thrashing disk.
         let concurrency = 4
-        await withTaskGroup(of: (MediaAsset, MediaRuntime?, String?).self) { group in
+        await withTaskGroup(of: (MediaAsset, MediaRuntime?, Bool).self) { group in
             var next = 0
             func enqueue(_ a: MediaAsset) {
                 group.addTask {
-                    var asset = a
-                    var converted: String?
-                    var stale = false
-                    if let playable = asset.playablePath, FileManager.default.fileExists(atPath: asset.path) {
-                        stale = FileManager.default.fileExists(atPath: playable) ? !(await FFmpeg.soundPlays(URL(fileURLWithPath: playable))) : true
+                    let hasOriginal = a.playablePath != nil && FileManager.default.fileExists(atPath: a.path)
+                    guard FileManager.default.fileExists(atPath: a.url.path),
+                          let (rt, _) = await Self.probe(a.url) else { return (a, nil, hasOriginal) }
+                    if hasOriginal, !(await FFmpeg.soundPlays(a.url)) {
+                        return (a, nil, true)
                     }
-                    if stale, let again = await FFmpeg.makePlayable(URL(fileURLWithPath: asset.path)) {
-                        asset.playablePath = again.path
-                        converted = again.path
-                    }
-                    guard FileManager.default.fileExists(atPath: asset.url.path),
-                          let (rt, _) = await Self.probe(asset.url) else { return (asset, nil, converted) }
-                    return (asset, rt, converted)
+                    return (a, rt, false)
                 }
             }
             while next < min(concurrency, pending.count) {
                 enqueue(pending[next])
                 next += 1
             }
-            for await (asset, rt, converted) in group {
-                if let converted { reconverted[asset.id] = converted }
-                if let rt { adopt(rt, for: asset) }
-                opened(asset.id)
+            for await (asset, rt, stale) in group {
+                if stale {
+                    reopen.append(asset)
+                } else {
+                    if let rt { adopt(rt, for: asset) }
+                    opened(asset.id)
+                }
                 if next < pending.count {
                     enqueue(pending[next])
                     next += 1
                 }
             }
         }
-        return reconverted
+        // A linked project can move between disks. Re-evaluate the original's current location,
+        // including projects saved when every import was deferred.
+        for saved in reopen {
+            var a = saved
+            a.playablePath = nil
+            a.needsConversion = true
+            rememberOriginal(a)
+            if deferred.contains(a.id), Self.isInternalSource(a.url), let ready = await prepareForPlayback(a) {
+                a = ready
+            }
+            if a != saved { replacements[a.id] = a }
+            opened(a.id)
+        }
+        return replacements
     }
 
     func isOffline(_ asset: MediaAsset) -> Bool {
-        asset.kind == .image ? stills[asset.id] == nil : runtimes[asset.id] == nil
+        asset.kind == .image ? stills[asset.id] == nil : runtimes[asset.id] == nil && !deferred.contains(asset.id)
     }
 
     private var tagURLs: [UUID: URL] = [:]
@@ -341,7 +409,7 @@ final class MediaStore: ObservableObject {
             Transcripts.shared.forget(url)
             AnalysisWarmer.shared.forget(url)
         }
-        // A converted copy is made again from the new original (named for it, so it's a new copy).
+        // Re-index the replacement according to its current volume.
         guard let fresh = await importFile(original, replacing: asset) else { return nil }
         notifyVisual()
         return fresh
@@ -367,6 +435,8 @@ final class MediaStore: ObservableObject {
     func transcript(_ id: UUID) -> Transcript? { soundURL(id).flatMap { Transcripts.shared.transcript(for: $0) } }
 
     func forget(_ id: UUID) {
+        deferred.remove(id)
+        tagURLs[id] = nil
         for other in otherRecordings(id) { forget(other) }
         runtimes[id] = nil
         posters[id] = nil
@@ -381,6 +451,7 @@ final class MediaStore: ObservableObject {
     }
 
     private func adopt(_ rt: MediaRuntime, for asset: MediaAsset) {
+        deferred.remove(asset.id)
         runtimes[asset.id] = rt
         for n in rt.recordings.indices.dropFirst() { runtimes[MediaRuntime.soundID(asset.id, recording: n)] = MediaRuntime(rt, recording: n) }
         stamps[asset.id] = FileStamp(asset.path)
@@ -389,7 +460,6 @@ final class MediaStore: ObservableObject {
             // nearest keyframe, and in a file with few of them every tile showed the same picture.
             let gen = rt.makeGenerator(maximumSize: CGSize(width: 320, height: 120), tolerance: CMTime(value: 1, timescale: 4))
             rt.generator = gen
-            makePoster(asset, rt)
             tagURLs[asset.id] = rt.asset.url
             if rt.sourceColor.isStandard { scrubCache.register(asset.id, url: rt.asset.url, duration: asset.duration) }
             // The background work (all of it reading the file) waits a moment, so the poster and the
@@ -417,6 +487,7 @@ final class MediaStore: ObservableObject {
 
     struct ProbeInfo {
         var duration = 0.0, width = 0, height = 0, fps = 0.0
+        var hasAudio = false
     }
 
     nonisolated static func probe(_ url: URL) async -> (MediaRuntime, ProbeInfo)? {
@@ -476,23 +547,47 @@ final class MediaStore: ObservableObject {
 
     // MARK: Posters & stills
 
-    /// The Media tile's picture. A frame that doesn't come (the file busy, a slow drive) is asked for
-    /// again a few times, a little later each time, rather than leaving the tile blank.
-    private func makePoster(_ asset: MediaAsset, _ rt: MediaRuntime, attempt: Int = 0) {
-        let gen = rt.makeGenerator(maximumSize: CGSize(width: 480, height: 480))
-        let t = CMTime(seconds: min(1, asset.duration * 0.1), preferredTimescale: 600)
-        let id = asset.id
-        gen.generateCGImageAsynchronously(for: t) { [weak self] cg, _, _ in
-            Task { @MainActor in
-                guard let self, self.runtimes[id] === rt else { return }
-                if let cg {
-                    self.posters[id] = NSImage(cgImage: cg, size: .zero)
-                } else if attempt < 5 {
-                    try? await Task.sleep(nanoseconds: UInt64(0.5 * pow(2, Double(attempt)) * 1e9))
-                    self.makePoster(asset, rt, attempt: attempt + 1)
-                }
+    /// A replacement or a newly playable copy restarts the visible tile's task.
+    struct PosterRequest: Equatable {
+        let id: UUID
+        let stamp: FileStamp?
+        let path: String
+        let deferred: Bool
+    }
+
+    func posterRequest(_ asset: MediaAsset) -> PosterRequest? {
+        guard asset.kind == .video, runtimes[asset.id] != nil || deferred.contains(asset.id) else { return nil }
+        return PosterRequest(id: asset.id, stamp: stamps[asset.id], path: asset.path, deferred: asset.needsConversion == true)
+    }
+
+    /// Only the visible tile retains a deferred poster. Playable videos also supply Magic's drag image.
+    func loadPoster(_ request: PosterRequest, duration: Double) async -> NSImage? {
+        let id = request.id
+        if let poster = posters[id] { return poster }
+        let seconds = min(1, duration * 0.1)
+        if request.deferred {
+            guard deferred.contains(id),
+                  let cg = await LinkedPoster.shared.image(for: URL(fileURLWithPath: request.path), at: seconds),
+                  !Task.isCancelled, deferred.contains(id), stamps[id] == request.stamp else { return nil }
+            return NSImage(cgImage: cg, size: .zero)
+        }
+        guard let rt = runtimes[id] else { return nil }
+        let t = CMTime(seconds: seconds, preferredTimescale: 600)
+        // A slow drive can briefly fail to supply a frame. Retry only while still visible.
+        for delay in [0, 500, 1000, 2000, 4000, 8000] {
+            if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+            guard !Task.isCancelled, runtimes[id] === rt else { return nil }
+            let gen = rt.makeGenerator(maximumSize: CGSize(width: 480, height: 480))
+            let cg: CGImage? = await withCheckedContinuation { reply in
+                gen.generateCGImageAsynchronously(for: t) { cg, _, _ in reply.resume(returning: cg) }
+            }
+            if let cg, !Task.isCancelled, runtimes[id] === rt {
+                let poster = NSImage(cgImage: cg, size: .zero)
+                posters[id] = poster
+                return poster
             }
         }
+        return nil
     }
 
     private func loadStill(_ asset: MediaAsset) {
@@ -859,9 +954,110 @@ enum WaveformReader {
     }
 }
 
+/// The bundled ffmpeg only writes MOV. Decode one small frame, let AVFoundation read
+/// it, and keep just a JPEG in the disposable cache, never in Converted or the project.
+private actor LinkedPoster {
+    static let shared = LinkedPoster()
+    private var available = 2
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func image(for source: URL, at seconds: Double) async -> CGImage? {
+        if available > 0 { available -= 1 }
+        else { await withCheckedContinuation { waiting.append($0) } }
+        defer {
+            if waiting.isEmpty { available += 1 }
+            else { waiting.removeFirst().resume() }
+        }
+        guard !Task.isCancelled else { return nil }
+        let fm = FileManager.default
+        let folder = URL.cachesDirectory.appending(path: "Editroom/Posters", directoryHint: .isDirectory)
+        let jpeg = folder.appendingPathComponent(ReverseAudio.cacheName(for: source) + ".jpg")
+        if let file = CGImageSourceCreateWithURL(jpeg as CFURL, nil),
+           let image = CGImageSourceCreateImageAtIndex(file, 0, nil) { return image }
+
+        guard let image = await FFmpeg.preview(source, at: seconds, size: 320, copy: false) else { return nil }
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let data = NSMutableData()
+        if let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) {
+            CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+            if CGImageDestinationFinalize(dest) { try? (data as Data).write(to: jpeg, options: .atomic) }
+        }
+        return image
+    }
+}
+
 // MARK: - ffmpeg fallback
 
 enum FFmpeg {
+    /// Seek in the original. For codecs macOS can decode, a short rewrap with its preceding
+    /// keyframe is faster than encoding. Otherwise ask ffmpeg for just one reduced frame.
+    /// Neither path creates an asset or touches the full-length conversion cache.
+    static func preview(_ source: URL, at seconds: Double, size: Int, copy: Bool) async -> CGImage? {
+        guard let binary, !Task.isCancelled else { return nil }
+        let movie = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        defer { try? FileManager.default.removeItem(at: movie) }
+        var args = ["-ss", String(seconds), "-i", source.path, "-map", "0:V:0", "-an",
+                    "-map_metadata", "-1", "-map_chapters", "-1"]
+        if copy {
+            args += ["-t", "0.12", "-fs", "8388608", "-c:v", "copy"]
+        } else {
+            args.insert(contentsOf: ["-threads", "2", "-filter_threads", "1"], at: 0)
+            args += ["-frames:v", "1", "-vf", "scale=\(size):\(size):force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear",
+                     "-pix_fmt", "yuv420p", "-c:v", "h264_videotoolbox", "-allow_sw", "1", "-q:v", "65",
+                     "-realtime", "1", "-bf", "0"]
+        }
+        guard await run(binary, args + [movie.path]), !Task.isCancelled else { return nil }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: movie))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: size, height: size)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        return try? await generator.image(at: .zero).image
+    }
+
+    /// The bundled ffmpeg has no ffprobe. With only an input it reads the stream headers,
+    /// prints them to stderr and exits with "no output file" without encoding anything.
+    static func metadata(_ url: URL) async -> MediaStore.ProbeInfo? {
+        guard let bin = binary else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            let process = Process(), pipe = Pipe()
+            process.executableURL = URL(fileURLWithPath: bin)
+            process.arguments = ["-nostdin", "-hide_banner", "-i", url.path]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = pipe
+            do { try process.run() } catch { return nil }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return parseMetadata(String(decoding: data, as: UTF8.self))
+        }.value
+    }
+
+    static func parseMetadata(_ output: String) -> MediaStore.ProbeInfo? {
+        var info = MediaStore.ProbeInfo()
+        let durationPrefix = "  Duration: "
+        for line in output.components(separatedBy: .newlines) {
+            if line.hasPrefix(durationPrefix) {
+                let fields = line.dropFirst(durationPrefix.count).prefix(while: { $0 != "," }).split(separator: ":")
+                if fields.count == 3, let h = Double(fields[0]), let m = Double(fields[1]), let s = Double(fields[2]) {
+                    info.duration = h * 3600 + m * 60 + s
+                }
+            }
+            guard line.hasPrefix("  Stream #0:") else { continue }
+            if line.contains(": Audio: ") { info.hasAudio = true }
+            guard info.width == 0, line.contains(": Video: "), !line.contains("(attached pic)"),
+                  let size = line.range(of: #"\b[1-9]\d*x[1-9]\d*\b"#, options: .regularExpression) else { continue }
+            let pixels = line[size].split(separator: "x")
+            guard let w = Int(pixels[0]), let h = Int(pixels[1]) else { return nil }
+            info.width = w
+            info.height = h
+            if let rate = line.range(of: #"\d+(?:\.\d+)?(?= (?:fps|tbr)\b)"#, options: .regularExpression) {
+                info.fps = Double(line[rate]) ?? 0
+            }
+        }
+        guard info.duration.isFinite, info.duration > 0, info.hasAudio || info.width > 0 else { return nil }
+        return info
+    }
+
     /// Editroom's own (a small LGPL build in the app, Contents/MacOS/ffmpeg); one installed on the
     /// Mac only if that's missing.
     static var binary: String? {
@@ -889,8 +1085,28 @@ enum FFmpeg {
         var hash: UInt64 = 0xcbf29ce484222325
         for byte in stamp.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
         let base = url.deletingPathExtension().lastPathComponent + "-" + String(hash, radix: 36)
-        let out = cacheDir.appendingPathComponent(base + ".mov")
+        let dir = cacheDir
+        let cached = dir.appendingPathComponent(base + ".mov")
+        // An autosave made while converting, or another project using the same original.
+        let fm = FileManager.default
+        if fm.fileExists(atPath: cached.path), await MediaStore.probe(cached) != nil,
+           await soundPlays(cached) { return cached }
 
+        // Never overwrite a copy that another project may be playing, or reuse a partial file.
+        let out = dir.appendingPathComponent(".\(UUID().uuidString).mov")
+        defer { try? fm.removeItem(at: out) }
+        guard await writePlayable(url, to: out, binary: bin) != nil else { return nil }
+        do {
+            if fm.fileExists(atPath: cached.path) {
+                _ = try fm.replaceItemAt(cached, withItemAt: out)
+            } else {
+                try fm.moveItem(at: out, to: cached)
+            }
+            return cached
+        } catch { return nil }
+    }
+
+    private static func writePlayable(_ url: URL, to out: URL, binary bin: String) async -> URL? {
         // 1. Stream copy into a QuickTime container (instant for H.264/HEVC/AAC inside MKV etc). Some sound copies in
         // but macOS can't play it (DTS, Vorbis): the picture is copied and the sound made AAC instead.
         // Every recording in it is kept; one that can't be converted leaves just the first, as a last try.
@@ -919,7 +1135,6 @@ enum FFmpeg {
                                "-c:a", "aac", "-b:a", "256k", out.path]),
                await MediaStore.probe(out) != nil { return out }
         }
-        try? FileManager.default.removeItem(at: out)
         return nil
     }
 
@@ -941,14 +1156,22 @@ enum FFmpeg {
     }
 
     private static func run(_ bin: String, _ args: [String]) async -> Bool {
-        await withCheckedContinuation { cont in
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: bin)
-            p.arguments = ["-hide_banner", "-loglevel", "error", "-nostdin"] + args
-            p.standardOutput = FileHandle.nullDevice
-            p.standardError = FileHandle.nullDevice
-            p.terminationHandler = { cont.resume(returning: $0.terminationStatus == 0) }
-            do { try p.run() } catch { cont.resume(returning: false) }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: bin)
+        p.arguments = ["-hide_banner", "-loglevel", "error", "-nostdin"] + args
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                guard !Task.isCancelled else { return cont.resume(returning: false) }
+                p.terminationHandler = { cont.resume(returning: $0.terminationStatus == 0) }
+                do {
+                    try p.run()
+                    if Task.isCancelled, p.isRunning { p.terminate() }
+                } catch { cont.resume(returning: false) }
+            }
+        } onCancel: {
+            if p.isRunning { p.terminate() }
         }
     }
 }

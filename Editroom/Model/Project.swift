@@ -555,6 +555,8 @@ struct MediaAsset: Identifiable, Codable, Hashable {
     var relativePath: String?
     /// Set when the original had to be converted to something AVFoundation can decode.
     var playablePath: String?
+    /// Indexed from the original's headers. No playable copy until a clip uses this asset.
+    var needsConversion: Bool?
     var name: String
     var kind: MediaKind
     var duration: Double

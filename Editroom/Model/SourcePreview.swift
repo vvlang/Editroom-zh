@@ -34,6 +34,8 @@ final class SourcePreviewState: ObservableObject {
     private var pending: (Request, CGImage)?
     private var direction = 0
     private let strips = ScrubStrips()
+    private let linked = LinkedScrub()
+    private var linkedReads: [Task<Void, Never>?] = [nil, nil]
     private let renderQueue = DispatchQueue(label: "editroom.source-preview", qos: .userInteractive)
 
     /// Publish the same picture and its own source time to the tile and the viewer together.
@@ -48,7 +50,7 @@ final class SourcePreviewState: ObservableObject {
             let step = time > last.time ? 1 : -1
             if direction != 0 && step != direction {
                 // A late frame travelling in the old direction would make the picture jump back.
-                readers = [nil, nil]
+                resetReaders()
                 pending = nil
             }
             direction = step
@@ -59,6 +61,15 @@ final class SourcePreviewState: ObservableObject {
         let nearby = latest.map { abs($0.time - time) < 0.5 } ?? false
         let request = Request(sequence: sequence, asset: asset, time: time, note: nil, thumbnail: thumbnail, prefetch: nearby)
         latest = request
+        if asset.needsConversion == true, let key = media.posterRequest(asset) {
+            linked.select(key)
+            if let image = linked.cached(asset, at: time) {
+                completed = sequence
+                pending = nil
+                present(request, image)
+                return
+            }
+        }
         // File reads can take longer than a display tick. A superseded frame may
         // advance a moving preview, but must never flash after the pointer stops.
         if let (previous, image) = pending {
@@ -90,11 +101,18 @@ final class SourcePreviewState: ObservableObject {
     private func fetch(_ request: Request, media: MediaStore) {
         guard request.sequence > completed, !readers.contains(request.sequence),
               let slot = readers.firstIndex(of: nil) else { return }
+        let linkedKey = request.note == nil && request.asset.needsConversion == true ? media.posterRequest(request.asset) : nil
+        if linkedKey != nil, !linked.beginRead(anotherActive: readers.contains { $0 != nil }) { return }
         readers[slot] = request.sequence
         let complete: @MainActor (CGImage?) -> Void = { [weak self, weak media] image in
             guard let self, self.readers[slot] == request.sequence else { return }
             self.readers[slot] = nil
-            guard let latest = self.latest, request.sequence > self.completed else { return }
+            guard let latest = self.latest else { return }
+            guard request.sequence > self.completed else {
+                // A cache hit can overtake both readers while a newer seek is still waiting.
+                if let media { self.fetch(latest, media: media) }
+                return
+            }
             self.completed = request.sequence
             if latest.sequence == request.sequence {
                 self.pending = nil
@@ -109,6 +127,14 @@ final class SourcePreviewState: ObservableObject {
             }
         }
         let id = request.asset.id
+        if let key = linkedKey {
+            linkedReads[slot] = Task { [weak media, linked] in
+                let image = await linked.image(request.asset, at: request.time)
+                guard !Task.isCancelled else { return }
+                complete(media?.deferred.contains(id) == true && media?.posterRequest(request.asset) == key ? image : nil)
+            }
+            return
+        }
         guard request.note == nil, let rt = media.runtimes[id] else {
             media.viewerFrame(asset: id, time: request.time, secondReader: slot == 1, completion: complete)
             return
@@ -135,9 +161,15 @@ final class SourcePreviewState: ObservableObject {
         }
     }
 
+    private func resetReaders() {
+        for read in linkedReads { read?.cancel() }
+        linkedReads = [nil, nil]
+        readers = [nil, nil]
+    }
+
     private func endFetch() {
         waitingForTimelineFrame = false
-        readers = [nil, nil]
+        resetReaders()
         latest = nil
         pending = nil
         direction = 0
@@ -167,5 +199,62 @@ final class SourcePreviewState: ObservableObject {
     func clear() {
         endFetch()
         if current != nil { current = nil }
+    }
+}
+
+/// A bounded, in-memory strip for just the linked original under the pointer.
+@MainActor
+private final class LinkedScrub {
+    private var source: MediaStore.PosterRequest?
+    private var canCopy: Bool?
+    private var lastRead = ContinuousClock.now
+    private let frames = NSCache<NSNumber, CGImage>()
+
+    init() {
+        frames.totalCostLimit = 40 * 1024 * 1024
+        frames.countLimit = 160
+    }
+
+    func select(_ key: MediaStore.PosterRequest) {
+        if source != key {
+            source = key
+            canCopy = nil
+            frames.removeAllObjects()
+        }
+    }
+
+    /// Space out slow seeks so both pictures don't arrive on the same display tick.
+    /// The active reader picks up the latest request if the pointer stops in between.
+    func beginRead(anotherActive: Bool) -> Bool {
+        let now = ContinuousClock.now
+        if anotherActive, canCopy != true, now - lastRead < .milliseconds(70) { return false }
+        lastRead = now
+        return true
+    }
+
+    private func index(_ asset: MediaAsset, _ time: Double) -> Int {
+        Int(time * (asset.fps > 0 ? asset.fps : 30))
+    }
+
+    func cached(_ asset: MediaAsset, at time: Double) -> CGImage? {
+        frames.object(forKey: NSNumber(value: index(asset, time)))
+    }
+
+    func image(_ asset: MediaAsset, at time: Double) async -> CGImage? {
+        let frame = index(asset, time)
+        let seconds = Double(frame) / (asset.fps > 0 ? asset.fps : 30)
+        let size = 384
+        var image: CGImage?
+        if canCopy != false {
+            image = await FFmpeg.preview(asset.url, at: seconds, size: size, copy: true)
+            guard !Task.isCancelled else { return nil }
+            canCopy = image != nil
+        }
+        if image == nil {
+            image = await FFmpeg.preview(asset.url, at: seconds, size: size, copy: false)
+        }
+        guard !Task.isCancelled, let image else { return nil }
+        frames.setObject(image, forKey: NSNumber(value: frame), cost: image.bytesPerRow * image.height)
+        return image
     }
 }

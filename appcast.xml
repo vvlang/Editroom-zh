@@ -3,14 +3,16 @@
   <channel>
     <title>Editroom</title>
     <item>
-      <title>Version 1.7.2</title>
-      <pubDate>Mon, 28 Dec 2026 03:20:08 +0000</pubDate>
-      <sparkle:version>50</sparkle:version>
-      <sparkle:shortVersionString>1.7.2</sparkle:shortVersionString>
+      <title>Version 1.7.3</title>
+      <pubDate>Fri, 01 Jan 2027 23:52:56 +0000</pubDate>
+      <sparkle:version>51</sparkle:version>
+      <sparkle:shortVersionString>1.7.3</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.7.2</link>
-      <changes><![CDATA[Fixed occasional flickering along the edges of the viewer during playback.]]></changes>
-      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.7.2/Editroom.dmg" sparkle:edSignature="+R93/sc/FhA0wqRY4By5qKuE7qqwVLhX3ZPtPDDQRdzWNYfdLiPu5NMcOfyyrRlIYwi5TigtygDlVU71vZ62CQ==" length="13806126" type="application/octet-stream"/>
+      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.7.3</link>
+      <changes><![CDATA[Link folders on external drives without automatically copying or converting every clip. Editroom only converts footage that needs it when you add it to the timeline.
+Scrub thumbnails in the Media panel to preview footage directly from external drives.
+Browse large libraries faster with thumbnails that load as you scroll.]]></changes>
+      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.7.3/Editroom.dmg" sparkle:edSignature="c2D658Ka2U/K0rGlNUHWj5jguHEB4rUKa8F144QPoMcKYnBlmLj4CKyupIkBITD9xohsAN7oPCfz0jx7T5NsAg==" length="13888086" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
